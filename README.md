@@ -6,7 +6,7 @@ ChemQL is a small language for querying, computing with, and simulating chemistr
 
 - **Distribution name:** `chemql-python`
 - **Import / CLI name:** `chemql`
-- **Language version:** `1.7.0` (per `chemql.__version__`)
+- **Language version:** `1.7.2` (per `chemql.__version__`)
 - **Editor version:** `codecql 0.1.2`
 - **GUI Editor version:** `CodecQLX 1.1.1`
 - **Python import / CLI name:** `chemql`
@@ -236,11 +236,12 @@ Reference conditions are °C at 1 atm (mp/bp), g/cm³ at 25 °C (density), and `
 ## Data analysis and visualization
 
 ChemQL includes spreadsheet tools and a complete charting toolkit. The
-dependencies for data analysis (pandas, Excel readers, and Pillow for PNG
-export) are installed with `pip install chemql-python`; there is no separate
-extra to enable. Terminal charts work in the REPL, scripts, and redirected
-output. Interactive charts use Tkinter, which may need to be installed
-separately on Linux.
+dependencies for data analysis (pandas and Excel readers) are installed with
+`pip install chemql-python`; there is no separate extra to enable, and no
+Tkinter or Pillow installation needed. Terminal charts work in the REPL,
+scripts, and redirected output. Interactive charts open in your default web
+browser — there is nothing extra to install, and it works over SSH or in a
+container as long as a browser can reach the forwarded port.
 
 ### Chart types
 
@@ -259,22 +260,6 @@ separately on Linux.
 Chart classes accept more presentation and scale options than the short
 ChemQL helpers. They are available in embedded Python along with `Spreadsheet`
 and `Vector`.
-
-### Print images in the terminal
-
-Pillow can turn an image file into terminal-sized half-block output. Color is
-selected automatically when standard output is a color terminal; pass a width
-to control its size, or `False` for monochrome shading:
-
-```chemql
-print_image{"molecule.png"}
-print_image{"molecule.png", 60}
-print_image{"molecule.png", 40, False}
-```
-
-In Python, `image_to_terminal(path, width=48, colors=None)` returns the
-rendered string, while `print_image(...)` writes it directly to standard
-output. It also accepts a Pillow `Image` object.
 
 ### Plot from the REPL or a ChemQL script
 
@@ -313,7 +298,7 @@ print(chart)
 
 ### Interactive GUI charts from ChemQL
 
-Use a corresponding `show_*` helper to open an interactive window. It accepts
+Use a corresponding `show_*` helper to open an interactive chart. It accepts
 the same data shape as its `draw_*` counterpart; an optional final `"dark"`
 or `"light"` argument selects the initial theme:
 
@@ -329,14 +314,17 @@ show_scatter_plot{[(1, 2), (2, 4), (3, 3)]}
 show_candlestick_chart{[(10, 13, 9, 12), (12, 14, 10, 11)], ["Mon", "Tue"]}
 ```
 
-The call opens the window and returns to the REPL after it closes. In the
-window, hover for data tooltips, click legend items to hide/show series,
-double-click a legend item to isolate it, press `t` to toggle light/dark mode,
-and press `r` to restore all series. Right-click for the context menu to export
-the current chart as PNG or print its text version in the terminal.
+The call starts a small local web server, opens the chart in your default
+web browser, and returns control to the REPL once that browser tab is
+closed (or the server is interrupted with Ctrl+C). No GUI toolkit is
+required — only a browser that can reach `127.0.0.1`. Hover for data
+tooltips, click legend items to hide/show series, double-click a legend
+item to isolate it, press `t` to toggle light/dark mode, and press `r` to
+restore all series. Right-click for the context menu to save the current
+chart as a PNG or an SVG, or print its text version in the terminal.
 
-For chart-specific options, use the GUI classes directly in an embedded Python
-block, then call `.run()`:
+For chart-specific options, use the GUI classes directly in an embedded
+Python block, then call `.run()`:
 
 ```chemql
 [[[
@@ -351,12 +339,25 @@ gui.run()
 ]]]
 ```
 
+Several charts can share one browser window as tabs by passing a `Window`,
+or an individual `Tab` within it, as `master`:
+
+```chemql
+[[[
+window = Window("Quarterly review", theme="dark")
+BarChartGUI(sales, months, master=window.add_tab("Sales"))
+LineChartGUI(sales, months, master=window.add_tab("Trend"))
+window.run()
+]]]
+```
+
 ### Spreadsheet dashboard
 
 `Spreadsheet` stores labeled columns, supports cell/range access and formulas,
 and can be passed directly to the GUI dashboard. The dashboard can also open
-CSV, XLSX, and XLS files, infer numeric columns, and chart selected data as a
-bar, line, area, pie, scatter, histogram, box plot, heat map, or candlestick:
+CSV, XLSX, and XLS files (via an upload control in the browser — there is no
+native file picker), infer numeric columns, and chart selected data as a bar,
+line, area, pie, scatter, histogram, box plot, heat map, or candlestick:
 
 ```chemql
 let sheet = Spreadsheet{4, 2}
@@ -367,12 +368,18 @@ sheet["B"] = ["Sales", 12, 18, 15]
 run_spreadsheet_gui{sheet}
 ```
 
-Call `run_spreadsheet_gui{}` with no argument to open the file picker. From a
-terminal, the bundled chart demo can open a spreadsheet directly:
+Call `run_spreadsheet_gui{}` with no argument to open the dashboard empty,
+with just the upload control. From a terminal, the bundled chart demo can
+open a spreadsheet directly with the installed `chemql-charts` script:
 
 ```bash
-python -m chemql.data_analysis.visualization.main --spreadsheet sales.xlsx --theme dark
+chemql-charts --spreadsheet sales.xlsx --theme dark
 ```
+
+`chemql-charts` also runs the full chart demo (`chemql-charts`,
+`chemql-charts --no-gui`, `chemql-charts --no-tui`), so you no longer need
+`python -m chemql.data_analysis.visualization.main` — though that still
+works identically if you prefer it.
 
 The same API is available to normal Python programs:
 

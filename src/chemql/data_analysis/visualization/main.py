@@ -1,30 +1,26 @@
-"""Demo of every chart type, in the terminal and in an interactive window.
+"""Demo of every chart type, in the terminal and in your web browser.
 
-    python main.py            # text charts, then the GUI
-    python main.py --no-gui   # text charts only (works without tkinter)
-    python main.py --no-tui   # GUI only
+    python main.py            # text charts, then the browser dashboard
+    python main.py --no-gui   # text charts only (no browser)
+    python main.py --no-tui   # browser dashboard only
     python main.py --theme dark
     python main.py --spreadsheet sales.xlsx
 
-    The GUI context menu can export a chart as PNG or print it in the terminal.
-    For a Spreadsheet object, import this module and call
-    ``run_spreadsheet_gui(sheet)``.
+    The browser context menu (right-click) can save a chart as PNG or SVG, or
+    print it in the terminal.  For a Spreadsheet object, import this module and
+    call ``run_spreadsheet_gui(sheet)``.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import random
 
 import pandas as pd
 
 from . import area, bar, boxplot, candlestick, heatmap, histogram, line, pie, scatter
-from .common import tk
-
-try:
-    from tkinter import ttk
-except Exception:  # pragma: no cover
-    ttk = None
+from .web import Window
 
 
 def sample_data() -> dict:
@@ -92,23 +88,7 @@ def print_text_charts(d: dict) -> None:
 
 
 def run_gui(d: dict, theme: str) -> None:
-    if tk is None or ttk is None:
-        print("\ntkinter is not available; skipping the GUI.")
-        return
-    root = tk.Tk()
-    root.title("Data Visualization Examples")
-    root.geometry("1000x680")
-
-    top = ttk.Frame(root)
-    top.pack(fill="x", padx=8, pady=(6, 0))
-    ttk.Label(
-        top,
-        text="Hover for details · click legend to hide · double-click to isolate · "
-             "right-click for menu · t = theme",
-    ).pack(side="left")
-    notebook = ttk.Notebook(root)
-    notebook.pack(fill="both", expand=True)
-
+    window = Window("Data Visualization Examples", theme=theme, toolbar=True)
     tabs = (
         ("Bar", bar.BarChartGUI, (d["bar"][0], d["bar"][1]),
          {"show_values_on_bar": True, "series_name": "Animals"}),
@@ -122,20 +102,9 @@ def run_gui(d: dict, theme: str) -> None:
         ("Heat map", heatmap.HeatMapGUI, d["heatmap"], {"show_values": True}),
         ("Candlestick", candlestick.CandlestickChartGUI, d["candles"], {}),
     )
-    guis = []
     for name, gui_class, args, options in tabs:
-        tab = ttk.Frame(notebook)
-        notebook.add(tab, text=name)
-        guis.append(gui_class(*args, master=tab, theme=theme, **options))
-
-    dark = tk.BooleanVar(value=theme == "dark")
-
-    def apply_theme() -> None:
-        for gui in guis:
-            gui.set_theme("dark" if dark.get() else "light")
-
-    ttk.Checkbutton(top, text="Dark mode", variable=dark, command=apply_theme).pack(side="right")
-    root.mainloop()
+        gui_class(*args, master=window.add_tab(name), theme=theme, **options)
+    window.run()
 
 
 def _dataframe_from_source(source) -> pd.DataFrame:
@@ -184,6 +153,15 @@ def _read_spreadsheet_file(filename: str) -> pd.DataFrame:
         return pd.read_csv(filename)
     if suffix in ("xlsx", "xls"):
         return pd.read_excel(filename)
+    raise ValueError("Choose a CSV, XLSX, or XLS file.")
+
+
+def _read_spreadsheet_bytes(filename: str, data: bytes) -> pd.DataFrame:
+    suffix = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if suffix == "csv":
+        return pd.read_csv(io.BytesIO(data))
+    if suffix in ("xlsx", "xls"):
+        return pd.read_excel(io.BytesIO(data))
     raise ValueError("Choose a CSV, XLSX, or XLS file.")
 
 
@@ -299,119 +277,95 @@ def _make_spreadsheet_chart(frame, chart_type, category, value_columns, theme, m
     raise ValueError(f"Unsupported chart type: {chart_type}.")
 
 
-def run_spreadsheet_gui(source=None, theme: str = "light") -> None:
-    """Open a chart dashboard for a DataFrame or Spreadsheet-like object."""
-    if tk is None or ttk is None:
-        raise RuntimeError("tkinter is not available; spreadsheet charts need the GUI.")
-    from tkinter import filedialog, messagebox
+_CHART_TYPES = (
+    "Bar", "Line", "Area", "Pie", "Scatter", "Histogram",
+    "Box plot", "Heat map", "Candlestick",
+)
 
-    root = tk.Tk()
-    root.title("Spreadsheet Data Visualization")
-    root.geometry("1000x700")
-    root.columnconfigure(0, weight=1)
-    root.rowconfigure(2, weight=1)
 
-    controls = ttk.Frame(root, padding=8)
-    controls.grid(row=0, column=0, sticky="ew")
-    ttk.Button(controls, text="Open CSV / Excel…", command=lambda: open_file()).pack(side="left")
-    chart_var = tk.StringVar(value="Bar")
-    ttk.Label(controls, text="Chart").pack(side="left", padx=(16, 4))
-    chart_picker = ttk.Combobox(
-        controls,
-        textvariable=chart_var,
-        values=(
-            "Bar", "Line", "Area", "Pie", "Scatter", "Histogram",
-            "Box plot", "Heat map", "Candlestick",
-        ),
-        state="readonly",
-        width=14,
-    )
-    chart_picker.pack(side="left")
+class _SpreadsheetWindow(Window):
+    """Browser page with file, chart and column pickers above one chart."""
 
-    column_controls = ttk.Frame(root, padding=(8, 0, 8, 8))
-    column_controls.grid(row=1, column=0, sticky="ew")
-    ttk.Label(column_controls, text="Category / X").grid(row=0, column=0, sticky="w")
-    category_var = tk.StringVar()
-    category_picker = ttk.Combobox(
-        column_controls, textvariable=category_var, state="readonly", width=22
-    )
-    category_picker.grid(row=1, column=0, padx=(0, 12), sticky="w")
-    ttk.Label(column_controls, text="Numeric value columns").grid(
-        row=0, column=1, sticky="w"
-    )
-    value_list = tk.Listbox(
-        column_controls, selectmode="extended", exportselection=False,
-        height=4, width=28,
-    )
-    value_list.grid(row=1, column=1, sticky="w")
-    ttk.Button(
-        column_controls, text="Update chart",
-        command=lambda: render_chart(),
-    ).grid(row=1, column=2, padx=12, sticky="n")
+    def __init__(self, theme: str) -> None:
+        super().__init__("Spreadsheet Data Visualization", theme=theme)
+        self.tab = self.add_tab("Chart")
+        self.frame: pd.DataFrame | None = None
+        self.numeric: list[str] = []
+        self.chart_type = "Bar"
+        self.category = ""
+        self.selected: list[str] = []
+        self.status_text = "Open a CSV/Excel file or pass a Spreadsheet object."
 
-    status = tk.StringVar(value="Open a CSV/Excel file or pass a Spreadsheet object.")
-    ttk.Label(root, textvariable=status, padding=(8, 0)).grid(row=3, column=0, sticky="w")
-    chart_frame = ttk.Frame(root)
-    chart_frame.grid(row=2, column=0, sticky="nsew")
-    chart_frame.rowconfigure(0, weight=1)
-    chart_frame.columnconfigure(0, weight=1)
-    state: dict[str, pd.DataFrame | None] = {"frame": None}
-
-    def set_source(value) -> None:
+    def set_source(self, value) -> None:
         frame = _dataframe_from_source(value)
-        state["frame"] = frame
-        category_picker["values"] = list(frame.columns)
-        category_var.set(str(frame.columns[0]))
-        value_list.delete(0, tk.END)
-        columns = _numeric_columns(frame)
-        for column in columns:
-            value_list.insert(tk.END, column)
-        for index in range(len(columns)):
-            value_list.selection_set(index)
-        status.set(f"{len(frame)} rows · {len(frame.columns)} columns")
-        render_chart()
+        self.frame = frame
+        self.numeric = _numeric_columns(frame)
+        self.category = str(frame.columns[0])
+        self.selected = list(self.numeric)
+        self.status_text = f"{len(frame)} rows · {len(frame.columns)} columns"
+        self.render_chart()
 
-    def open_file() -> None:
-        filename = filedialog.askopenfilename(
-            title="Open spreadsheet data",
-            filetypes=(
-                ("Spreadsheet files", "*.csv *.xlsx *.xls"),
-                ("CSV files", "*.csv"),
-                ("Excel files", "*.xlsx *.xls"),
-            ),
-        )
-        if not filename:
-            return
-        try:
-            set_source(_read_spreadsheet_file(filename))
-        except (ImportError, OSError, ValueError, pd.errors.ParserError) as exc:
-            messagebox.showerror("Could not open spreadsheet", str(exc), parent=root)
-
-    def render_chart() -> None:
-        frame = state["frame"]
+    def render_chart(self) -> None:
+        frame = self.frame
         if frame is None:
             return
-        for child in chart_frame.winfo_children():
-            child.destroy()
-        selected = [value_list.get(i) for i in value_list.curselection()]
+        self.tab.clear()
         try:
-            chart = _make_spreadsheet_chart(
-                frame, chart_var.get(), category_var.get(), selected, theme, chart_frame
+            _make_spreadsheet_chart(
+                frame, self.chart_type, self.category, self.selected, self.theme, self.tab
             )
         except (TypeError, ValueError, KeyError) as exc:
-            status.set(str(exc))
+            self.status_text = str(exc)
             return
-        status.set(f"{len(frame)} rows · {len(frame.columns)} columns")
+        self.status_text = f"{len(frame)} rows · {len(frame.columns)} columns"
 
-    chart_picker.bind("<<ComboboxSelected>>", lambda _event: render_chart())
-    category_picker.bind("<<ComboboxSelected>>", lambda _event: render_chart())
-    value_list.bind("<<ListboxSelect>>", lambda _event: render_chart())
+    def controls(self) -> list[dict]:
+        columns = [str(c) for c in self.frame.columns] if self.frame is not None else []
+        return [
+            {"type": "file", "id": "open", "label": "Open CSV / Excel…",
+             "accept": ".csv,.xlsx,.xls"},
+            {"type": "select", "id": "chart", "label": "Chart",
+             "options": list(_CHART_TYPES), "value": self.chart_type},
+            {"type": "select", "id": "category", "label": "Category / X",
+             "options": columns, "value": self.category},
+            {"type": "multiselect", "id": "values", "label": "Numeric value columns",
+             "options": self.numeric, "value": self.selected, "size": 4},
+            {"type": "button", "id": "update", "label": "Update chart"},
+        ]
+
+    def on_action(self, control: str, value) -> None:
+        if control == "chart":
+            if value not in _CHART_TYPES:
+                raise ValueError(f"Unsupported chart type: {value}.")
+            self.chart_type = value
+        elif control == "category":
+            if self.frame is None or value not in list(self.frame.columns):
+                raise ValueError("Choose one of the spreadsheet's columns.")
+            self.category = value
+        elif control == "values":
+            chosen = set(value or [])
+            self.selected = [c for c in self.numeric if c in chosen]
+        elif control != "update":
+            raise ValueError(f"Unknown control: {control}")
+        self.render_chart()
+
+    def on_upload(self, name: str, data: bytes) -> None:
+        try:
+            frame = _read_spreadsheet_bytes(name, data)
+            self.set_source(frame)
+        except Exception as exc:  # untrusted file: report any parsing failure
+            self.report_error(f"Could not open spreadsheet: {exc}")
+
+
+def run_spreadsheet_gui(source=None, theme: str = "light") -> None:
+    """Open a chart dashboard in the browser for a DataFrame or Spreadsheet."""
+    window = _SpreadsheetWindow(theme)
     if source is not None:
         try:
-            set_source(source)
+            window.set_source(source)
         except (TypeError, ValueError) as exc:
-            messagebox.showerror("Could not read spreadsheet", str(exc), parent=root)
-    root.mainloop()
+            window.report_error(f"Could not read spreadsheet: {exc}")
+    window.run()
 
 
 def main() -> None:

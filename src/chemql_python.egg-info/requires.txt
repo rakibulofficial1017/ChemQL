@@ -3,7 +3,6 @@ rich>=13.7
 pandas>=2.0
 openpyxl>=3.1
 xlrd>=2.0
-pillow>=10.0
 
 [test]
 pytest>=8.0

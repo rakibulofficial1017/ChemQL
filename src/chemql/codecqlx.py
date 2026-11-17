@@ -12,9 +12,8 @@ structurally cannot do:
     plus a clickable Problems panel and gutter markers.
   - A project file tree sidebar for multi-file work.
   - Pillow-backed image previews and a byte-editable hex view for binary files.
-  - A query console that runs ChemQL in-process (via chemql's own Python
-    API) and renders results as a real sortable table or a field card,
-    instead of a wall of ANSI text.
+  - An in-process ChemQL REPL with multiline input and command history,
+    plus a separate query console that renders results as tables or cards.
   - An interactive periodic table you can click to look elements up.
   - A reaction-balancer panel with its own input fields.
   - A visual preferences dialog (theme, fonts, per-token colors) instead
@@ -29,6 +28,8 @@ gracefully if the `chemql` package isn't installed.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import queue
 import re
@@ -48,6 +49,25 @@ from . import codecql_gui_core as core
 
 APP_TITLE = "CodecQLX"
 _HEX_BYTES_PER_ROW = 16
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\](?:[^\x07]|\x1b(?!\\))*(?:\x07|\x1b\\)|\x1b(?:\[[0-?]*[ -/]*[@-~]|[@-_])")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_ESCAPE_RE.sub("", text)
+
+
+def _execute_console_chemql(chemql, command: str) -> tuple[str, str]:
+    stdout, stderr = io.StringIO(), io.StringIO()
+    previous_no_ansi = chemql.NO_ANSI
+    try:
+        chemql.NO_ANSI = True
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            chemql.process_lines(command.splitlines())
+    except Exception as error:
+        stderr.write(f"Error: {type(error).__name__}: {error}\n")
+    finally:
+        chemql.NO_ANSI = previous_no_ansi
+    return _strip_ansi(stdout.getvalue()), _strip_ansi(stderr.getvalue())
 
 
 def _read_editor_file(path: str) -> tuple[str, str | bytes | Image.Image]:
@@ -975,8 +995,9 @@ class ProblemsPanel(ttk.Frame):
 
 
 class ConsolePanel(ttk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, bridge: core.ChemQLBridge):
         super().__init__(parent)
+        self.bridge = bridge
         self.text = tk.Text(self, height=8, state="disabled", wrap="word", font=("TkFixedFont", 10))
         scroll = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=scroll.set)
@@ -984,9 +1005,117 @@ class ConsolePanel(ttk.Frame):
         scroll.pack(side="right", fill="y")
         self.text.tag_configure("stderr", foreground="#f14c4c")
 
+        input_bar = ttk.Frame(self)
+        input_bar.pack(side="bottom", fill="x")
+        self.prompt_label = ttk.Label(input_bar, text=">>>", width=4, anchor="e")
+        self.prompt_label.pack(side="left", padx=(4, 2))
+        self.entry = ttk.Entry(input_bar, font=("TkFixedFont", 10))
+        self.entry.pack(side="left", fill="x", expand=True, padx=(0, 4), pady=3)
+        self.entry.bind("<Return>", self._on_enter)
+        self.entry.bind("<Up>", self._history_up)
+        self.entry.bind("<Down>", self._history_down)
+        self._pending_lines: list[str] = []
+        self._history_file = (
+            bridge._chemql._create_repl_history() if bridge.available else None
+        )
+        self._history = (
+            [
+                entry
+                for entry in reversed(list(self._history_file.load_history_strings()))
+                if "\n" not in entry
+            ]
+            if self._history_file is not None
+            else []
+        )
+        self._history_index = len(self._history)
+        self._history_draft = ""
+
+        if not bridge.available:
+            self.entry.configure(state="disabled")
+            self.append("ChemQL is not installed; console input is disabled.\n")
+        else:
+            self.append("ChemQL console (ANSI output is stripped).\n")
+
     def apply_theme(self, theme: dict) -> None:
         _apply_text_widget_theme(self.text, theme)
         self.text.tag_configure("stderr", foreground=theme["error"])
+        style = ttk.Style(self)
+        style.configure(
+            "Console.TEntry",
+            fieldbackground=theme["background"],
+            foreground=theme["foreground"],
+        )
+        style.configure(
+            "Console.TLabel",
+            background=theme["background"],
+            foreground=theme["foreground"],
+        )
+        self.entry.configure(style="Console.TEntry")
+        self.prompt_label.configure(style="Console.TLabel")
+
+    def _on_enter(self, _event=None) -> str:
+        line = self.entry.get()
+        self.entry.delete(0, "end")
+        self.append(("... " if self._pending_lines else ">>> ") + line + "\n")
+        self._pending_lines.append(line)
+        command = "\n".join(self._pending_lines)
+        if self.bridge.available and self.bridge._chemql.multiline_input_needs_more(command):
+            self.prompt_label.configure(text="...")
+            return "break"
+
+        self._pending_lines.clear()
+        self.prompt_label.configure(text=">>>")
+        if not command.strip():
+            return "break"
+
+        if not self._history or self._history[-1] != command:
+            if "\n" not in command:
+                self._history.append(command)
+            if self._history_file is not None:
+                self._history_file.append_string(command)
+        self._history_index = len(self._history)
+
+        if command.strip().casefold() == "clear":
+            self.clear()
+            return "break"
+        if command.strip().casefold() == "exit":
+            self.append("The embedded console stays open; close CodecQLX to exit.\n")
+            return "break"
+
+        self._execute_chemql(command)
+        return "break"
+
+    def _execute_chemql(self, command: str) -> None:
+        stdout, stderr = _execute_console_chemql(self.bridge._chemql, command)
+        if stdout:
+            self.append(stdout)
+        if stderr:
+            self.append(stderr, stderr=True)
+
+    def _history_up(self, _event=None) -> str:
+        if not self._history:
+            return "break"
+        if self._history_index == len(self._history):
+            self._history_draft = self.entry.get()
+        self._history_index = max(0, self._history_index - 1)
+        self._set_history_entry(self._history[self._history_index])
+        return "break"
+
+    def _history_down(self, _event=None) -> str:
+        if self._history_index < len(self._history):
+            self._history_index += 1
+            value = (
+                self._history[self._history_index]
+                if self._history_index < len(self._history)
+                else self._history_draft
+            )
+            self._set_history_entry(value)
+        return "break"
+
+    def _set_history_entry(self, value: str) -> None:
+        self.entry.delete(0, "end")
+        self.entry.insert(0, value)
+        self.entry.icursor("end")
 
     def clear(self) -> None:
         self.text.configure(state="normal")
@@ -994,6 +1123,7 @@ class ConsolePanel(ttk.Frame):
         self.text.configure(state="disabled")
 
     def append(self, text: str, stderr: bool = False) -> None:
+        text = _strip_ansi(text)
         self.text.configure(state="normal")
         self.text.insert("end", text, ("stderr",) if stderr else ())
         self.text.see("end")
@@ -1573,7 +1703,7 @@ class App(tk.Tk):
         self.bottom_notebook = ttk.Notebook(self.center_pane)
         self.center_pane.add(self.bottom_notebook, weight=1)
         self.problems_panel = ProblemsPanel(self.bottom_notebook, self._jump_to_line)
-        self.console_panel = ConsolePanel(self.bottom_notebook)
+        self.console_panel = ConsolePanel(self.bottom_notebook, self.bridge)
         self.query_panel = QueryConsolePanel(self.bottom_notebook, self.bridge)
         self.bottom_notebook.add(self.problems_panel, text="Problems")
         self.bottom_notebook.add(self.console_panel, text="Console")

@@ -1,4 +1,4 @@
-"""Shared building blocks for the terminal (TUI) and Tkinter (GUI) charts.
+"""Shared building blocks for the terminal (TUI) and browser (GUI) charts.
 
 Everything that is not specific to one chart type lives here:
 
@@ -10,8 +10,8 @@ Everything that is not specific to one chart type lives here:
 * ``ChartGUI``: a base class that gives every GUI chart tooltips, hover
   highlighting, a clickable legend, light/dark themes and a context menu.
 
-``tkinter`` is imported lazily so the text charts keep working on systems
-where it is not installed.
+The GUI charts are shown in the web browser (see ``web.py``) and drawn as SVG
+(see ``svg.py``), so only the standard library is needed.
 """
 
 from __future__ import annotations
@@ -24,14 +24,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
-try:  # tkinter is optional: text charts work without it
-    import tkinter as tk
-    import tkinter.font as tkfont
-    from tkinter import filedialog
-except Exception:  # pragma: no cover - depends on the platform
-    tk = None
-    tkfont = None
-    filedialog = None
+from .svg import FONT_FAMILY, PT_TO_PX, SvgCanvas, text_width
+from .web import Tab, Window
 
 
 # --------------------------------------------------------------------------
@@ -157,12 +151,11 @@ def terminal_size() -> os.terminal_size:
     return os.terminal_size((max(1, size.columns - 5), size.lines))
 
 
-def _pillow_modules() -> tuple[Any, Any]:
-    try:
-        from PIL import Image, ImageColor, ImageDraw, ImageFont
-    except ImportError as exc:
-        raise RuntimeError("Pillow is required for chart image features") from exc
-    return Image, ImageColor, ImageDraw, ImageFont
+def _xml_attr(value: str) -> str:
+    return (
+        str(value).replace("&", "&amp;").replace("<", "&lt;")
+        .replace(">", "&gt;").replace('"', "&quot;")
+    )
 
 
 # --------------------------------------------------------------------------
@@ -566,7 +559,7 @@ def assemble(
 
 
 # --------------------------------------------------------------------------
-# Interactive Tk base class
+# Interactive browser base class
 # --------------------------------------------------------------------------
 
 @dataclass
@@ -579,12 +572,18 @@ class Hit:
 
 
 class ChartGUI:
-    """Base class for the interactive Tk charts.
+    """Base class for the interactive browser charts.
 
     Provides tooltips, hover highlighting, a clickable legend (click toggles a
     series, double-click isolates it), a light/dark theme (key ``t``), and a
-    right-click menu.  Subclasses implement ``render(box)`` and, when the
-    default legend is not suitable, ``legend_entries()``.
+    right-click menu with PNG / SVG export.  Subclasses implement
+    ``render(box)`` and, when the default legend is not suitable,
+    ``legend_entries()``.
+
+    ``master`` may be ``None`` (the chart gets its own browser page), a
+    ``Window`` (the chart is added as a new tab) or a ``Tab``.  Call ``run()``
+    to open the page in the web browser.  ``width`` and ``height`` are only the
+    initial size; the chart fills the browser window once it is shown.
     """
 
     PAD = 10
@@ -603,11 +602,6 @@ class ChartGUI:
         background: str | None = None,
         tooltips: bool = True,
     ) -> None:
-        if tk is None:
-            raise RuntimeError(
-                "tkinter is not available on this system; "
-                "use print(chart) for the text version instead"
-            )
         if not isinstance(title, str):
             raise TypeError("Title must be a string")
         check_int("width", width, 1)
@@ -616,44 +610,38 @@ class ChartGUI:
         check_bool("tooltips", tooltips)
         if background is not None and not isinstance(background, str):
             raise TypeError("background must be a colour string or None")
+        if master is None:
+            self.window = Window(title, theme=theme)
+            self.tab = self.window.add_tab(title)
+        elif isinstance(master, Window):
+            self.window = master
+            self.tab = master.add_tab(title)
+        elif isinstance(master, Tab):
+            self.window = master.window
+            self.tab = master
+        else:
+            raise TypeError("master must be None, a Window or a Tab")
         self.chart = chart
         self.theme_name = theme
         self.background = background
         self.tooltips = tooltips
         self.hidden: set = set()
-        self._w, self._h = width, height
+        self._w, self._h = self.window.stage_size or (width, height)
         self._hits: list[Hit] = []
         self._legend_hits: list[tuple] = []
         self._cursor = ""
-
-        self.root = tk.Tk() if master is None else master.winfo_toplevel()
-        if master is None:
-            self.root.title(title)
-        self.canvas = tk.Canvas(
-            master if master is not None else self.root,
-            width=width,
-            height=height,
-            background=self.theme["bg"],
-            highlightthickness=0,
-        )
-        self.canvas.pack(fill="both", expand=True)
-        self._setup_fonts()
-        self._setup_menu()
-        canvas = self.canvas
-        canvas.bind("<Configure>", self._on_resize)
-        canvas.bind("<Motion>", self._on_motion)
-        canvas.bind("<Leave>", self._on_leave)
-        canvas.bind("<Enter>", lambda event: canvas.focus_set())
-        canvas.bind("<Button-1>", self._on_click)
-        canvas.bind("<Double-Button-1>", self._on_double_click)
-        canvas.bind("<Button-3>", self._popup_menu)
-        canvas.bind("<Button-2>", self._popup_menu)
-        canvas.bind("<Control-Button-1>", self._popup_menu)
-        canvas.bind("<Key-t>", lambda event: self.toggle_theme())
-        canvas.bind("<Key-r>", lambda event: self.show_all())
+        self._dirty = True
+        self.canvas = SvgCanvas()
+        self.font_family = FONT_FAMILY
+        size = self.FONT_SIZE
+        self.font = (FONT_FAMILY, size)
+        self.font_bold = (FONT_FAMILY, size, "bold")
+        self.font_small = (FONT_FAMILY, size - 1)
+        self.font_title = (FONT_FAMILY, size + 3, "bold")
+        self.tab.attach(self)
         self.draw()
 
-    # ----- theme / fonts / menu -------------------------------------------
+    # ----- theme / text measuring -----------------------------------------
 
     @property
     def theme(self) -> dict:
@@ -665,27 +653,15 @@ class ChartGUI:
     def set_theme(self, name: str) -> None:
         check_choice("theme", name, tuple(THEMES))
         self.theme_name = name
+        self.window.theme = name
         self.draw()
 
     def toggle_theme(self) -> None:
         self.set_theme("dark" if self.theme_name == "light" else "light")
 
-    def _setup_fonts(self) -> None:
-        try:
-            family = tkfont.nametofont("TkDefaultFont").actual("family")
-        except Exception:  # pragma: no cover - font lookup is platform specific
-            family = "Helvetica"
-        size = self.FONT_SIZE
-        self.font = (family, size)
-        self.font_bold = (family, size, "bold")
-        self.font_small = (family, size - 1)
-        self.font_title = (family, size + 3, "bold")
-        self._measure_font = tkfont.Font(family=family, size=size)
-        self._measure_bold = tkfont.Font(family=family, size=size, weight="bold")
-
     def measure(self, text: str, bold: bool = False) -> int:
-        font = self._measure_bold if bold else self._measure_font
-        return font.measure(text)
+        px = self.FONT_SIZE * PT_TO_PX
+        return round(text_width(text, px, bold) * self.window.text_scale)
 
     def ellipsize(self, text: str, maxw: float) -> str:
         if self.measure(text) <= maxw:
@@ -694,103 +670,48 @@ class ChartGUI:
             text = text[:-1]
         return text + "…" if text else ""
 
-    def _setup_menu(self) -> None:
-        menu = tk.Menu(self.canvas, tearoff=0)
-        menu.add_command(label="Toggle dark mode (t)", command=self.toggle_theme)
-        menu.add_command(label="Show all series (r)", command=self.show_all)
-        menu.add_separator()
-        menu.add_command(label="Export as PNG…", command=self.export_png)
-        menu.add_command(label="Print chart in terminal", command=self.print_to_terminal)
-        self._menu = menu
+    # ----- output ---------------------------------------------------------
 
-    def _popup_menu(self, event: Any) -> None:
-        try:
-            self._menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            self._menu.grab_release()
+    def to_svg(self) -> str:
+        """The chart (without hover effects) as a standalone SVG document."""
+        bg = _xml_attr(self.theme["bg"])
+        return (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{self._w}" '
+            f'height="{self._h}" viewBox="0 0 {self._w} {self._h}">'
+            f'<rect width="100%" height="100%" fill="{bg}"/>'
+            f"{self.canvas.fragment(False)}</svg>"
+        )
 
-    def _render_canvas(self) -> Any:
-        Image, ImageColor, ImageDraw, ImageFont = _pillow_modules()
-        self.canvas.update_idletasks()
-        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
-        if width < 1 or height < 1:
-            raise RuntimeError("Cannot render a chart with an empty canvas")
-
-        background = ImageColor.getrgb(self.canvas.cget("background"))
-        image = Image.new("RGB", (width, height), background)
-        draw = ImageDraw.Draw(image)
-        fonts: dict[tuple[str, int, str], Any] = {}
-        anchors = {
-            "center": "mm", "n": "mt", "s": "mb", "e": "rm", "w": "lm",
-            "ne": "rt", "nw": "lt", "se": "rb", "sw": "lb",
-        }
-
-        for item in self.canvas.find_all():
-            item_type = self.canvas.type(item)
-            coords = self.canvas.coords(item)
-            if self.canvas.itemcget(item, "state") == "hidden":
-                continue
-            if item_type in ("line", "rectangle", "oval", "polygon", "arc"):
-                fill = self.canvas.itemcget(item, "fill") or None
-                outline = (
-                    self.canvas.itemcget(item, "outline") or None
-                    if item_type != "line" else None
-                )
-                width_px = max(1, round(float(self.canvas.itemcget(item, "width") or 1)))
-                if item_type == "line":
-                    draw.line(coords, fill=fill or "#000000", width=width_px)
-                elif item_type == "rectangle":
-                    draw.rectangle(coords, fill=fill, outline=outline, width=width_px)
-                elif item_type == "oval":
-                    draw.ellipse(coords, fill=fill, outline=outline, width=width_px)
-                elif item_type == "polygon":
-                    draw.polygon(coords, fill=fill, outline=outline, width=width_px)
-                else:
-                    start = float(self.canvas.itemcget(item, "start") or 0)
-                    extent = float(self.canvas.itemcget(item, "extent") or 0)
-                    style = self.canvas.itemcget(item, "style") or "pieslice"
-                    if style == "arc":
-                        draw.arc(coords, start, start + extent, fill=outline or fill, width=width_px)
-                    elif style == "chord":
-                        draw.chord(coords, start, start + extent, fill=fill, outline=outline, width=width_px)
-                    else:
-                        draw.pieslice(coords, start, start + extent, fill=fill, outline=outline, width=width_px)
-            elif item_type == "text":
-                text = self.canvas.itemcget(item, "text")
-                fill = self.canvas.itemcget(item, "fill") or "#000000"
-                font_spec = self.canvas.itemcget(item, "font")
-                tk_font = tkfont.Font(root=self.canvas, font=font_spec)
-                actual = tk_font.actual()
-                font_key = (str(actual["family"]), abs(int(actual["size"])), str(actual["weight"]))
-                if font_key not in fonts:
-                    family, size, weight = font_key
-                    try:
-                        fonts[font_key] = ImageFont.truetype(
-                            family, size, index=0
-                        )
-                    except OSError:
-                        fonts[font_key] = ImageFont.load_default(size=size)
-                draw.text(
-                    coords, text, fill=fill, font=fonts[font_key],
-                    anchor=anchors.get(self.canvas.itemcget(item, "anchor"), "mm"),
-                    align=self.canvas.itemcget(item, "justify") or "left",
-                )
-            else:
-                raise ValueError(f"Unsupported chart canvas item: {item_type}")
-        return image
-
-    def export_png(self, path: str | None = None) -> str | None:
-        if path is None:
-            path = filedialog.asksaveasfilename(
-                defaultextension=".png", filetypes=[("PNG image", "*.png")]
-            )
-        if path:
-            image = self._render_canvas()
-            image.save(path, format="PNG")
-        return path or None
+    def export_svg(self, path: str) -> str:
+        """Write the chart to ``path`` as an SVG file and return the path."""
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(self.to_svg())
+        return path
 
     def print_to_terminal(self) -> None:
         print(self.chart)
+
+    def run(self) -> None:
+        """Open the chart in the web browser; returns when the page is closed."""
+        self.window.run()
+
+    def take_frame(self, force: bool = False) -> dict:
+        """What the browser needs to show: the base SVG (only when it changed)
+        and the hover overlay."""
+        frame = {
+            "base": self.canvas.fragment(False) if (force or self._dirty) else None,
+            "overlay": self.canvas.fragment(True),
+            "cursor": self._cursor,
+            "bg": self.theme["bg"],
+            "w": self._w,
+            "h": self._h,
+        }
+        self._dirty = False
+        return frame
+
+    def resize(self, width: int, height: int) -> None:
+        self._w, self._h = max(1, int(width)), max(1, int(height))
+        self.draw()
 
     # ----- hooks for subclasses -------------------------------------------
 
@@ -812,7 +733,7 @@ class ChartGUI:
         canvas = self.canvas
         canvas.delete("all")
         theme = self.theme
-        canvas.configure(background=theme["bg"])
+        self._dirty = True
         self._hits = []
         self._legend_hits = []
         x0, y0, x1, y1 = self.PAD, self.PAD, self._w - self.PAD, self._h - self.PAD
@@ -974,52 +895,40 @@ class ChartGUI:
         return None
 
     def _set_cursor(self, cursor: str) -> None:
-        if cursor != self._cursor:
-            self._cursor = cursor
-            self.canvas.configure(cursor=cursor)
+        self._cursor = cursor
 
-    def _on_resize(self, event: Any) -> None:
-        self._w, self._h = max(1, event.width), max(1, event.height)
-        self.draw()
-
-    def _on_leave(self, event: Any) -> None:
+    def on_leave(self) -> None:
         self.canvas.delete("overlay")
         self._set_cursor("")
 
-    def _on_motion(self, event: Any) -> None:
+    def on_motion(self, x: float, y: float) -> None:
         self.canvas.delete("overlay")
-        if self._legend_at(event.x, event.y) is not None:
-            self._set_cursor("hand2")
+        if self._legend_at(x, y) is not None:
+            self._set_cursor("pointer")
             return
         self._set_cursor("")
         if not self.tooltips and not self._hits:
             return
-        hit = self.hit_test(event.x, event.y)
+        hit = self.hit_test(x, y)
         if hit is None:
             return
         if hit.overlay:
             hit.overlay()
         if self.tooltips and hit.tip:
-            self.draw_tooltip(hit.tip, event.x, event.y)
+            self.draw_tooltip(hit.tip, x, y)
 
-    def _on_click(self, event: Any) -> None:
-        key = self._legend_at(event.x, event.y)
+    def on_click(self, x: float, y: float) -> None:
+        key = self._legend_at(x, y)
         if key is not None:
             self.toggle(key)
 
-    def _on_double_click(self, event: Any) -> None:
-        key = self._legend_at(event.x, event.y)
+    def on_double_click(self, x: float, y: float) -> None:
+        key = self._legend_at(x, y)
         if key is not None:
             self.isolate(key)
 
     def round_rect(self, x1: float, y1: float, x2: float, y2: float, r: float, **kw: Any) -> Any:
-        points = [
-            x1 + r, y1, x1 + r, y1, x2 - r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
-            x2, y1 + r, x2, y2 - r, x2, y2 - r, x2, y2, x2 - r, y2, x2 - r, y2,
-            x1 + r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y2 - r, x1, y1 + r,
-            x1, y1 + r, x1, y1,
-        ]
-        return self.canvas.create_polygon(points, smooth=True, **kw)
+        return self.canvas.create_round_rectangle(x1, y1, x2, y2, r, **kw)
 
     def draw_tooltip(self, rows: Sequence, x: float, y: float) -> None:
         """Rows are ``str`` or ``(text, swatch_colour | None, "bold" | None)``."""
@@ -1099,6 +1008,3 @@ class ChartGUI:
             text = self.ellipsize(labels[index], max(slot * stride - 6, 12))
             self.canvas.create_text(centres[index], y, text=text, anchor="n",
                                     fill=self.theme["fg"], font=self.font)
-
-    def run(self) -> None:
-        self.root.mainloop()

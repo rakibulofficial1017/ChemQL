@@ -9,6 +9,7 @@ from .histogram import Histogram, HistogramGUI
 from .line import LineChart, LineChartGUI
 from .pie import PieChart, PieChartGUI
 from .scatter import ScatterPlot, ScatterPlotGUI
+from .web import Tab, Window
 
 
 def print_text_charts(data: dict) -> None:
@@ -55,6 +56,8 @@ __all__ = [
     "PieChartGUI",
     "ScatterPlot",
     "ScatterPlotGUI",
+    "Tab",
+    "Window",
     "describe",
     "print_text_charts",
     "run_gui",

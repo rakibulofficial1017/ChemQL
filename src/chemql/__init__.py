@@ -42,7 +42,7 @@ import urllib.parse
 import urllib.request
 import urllib.error
 
-from .data_analysis import Spreadsheet, Vector, image_to_terminal, print_image
+from .data_analysis import Spreadsheet, Vector
 from .data_analysis.visualization import (
     AreaChart,
     AreaChartGUI,
@@ -95,7 +95,7 @@ __all__ = [
     "__version__"
 ]
 
-__version__ = "1.7.0"
+__version__ = "1.7.2"
 
 # Persistent preprocessor/function state for the current ChemQL session.
 DEFINITIONS = {}
@@ -556,7 +556,6 @@ BUILTIN_FUNCTIONS = {
     "list_files": (_builtin_list_files, 0, 2),
     "write_text": (_builtin_write_text, 2, 3),
     "write_json": (_builtin_write_json, 2, 4),
-    "print_image": (print_image, 1, 3),
     "draw_bar_chart": (draw_bar_chart, 1, 2),
     "draw_line_chart": (draw_line_chart, 1, 2),
     "draw_area_chart": (draw_area_chart, 1, 2),
@@ -614,7 +613,6 @@ _BUILTIN_HELP = {
     "write_json": ("Files / Data", "write_json{path, value, encoding?, indent?}", "Write a value as JSON. Indentation defaults to 2 spaces.", ['write_json{"output.json", data}']),
     "file_exists": ("Files", "file_exists{path}", "Return true if a file or path exists.", ['file_exists{"data.csv"}']),
     "list_files": ("Files", "list_files{directory?, pattern?}", "List files in a directory, optionally matching a glob pattern.", ['list_files{".", "*.csv"}']),
-    "print_image": ("Data Analysis", "print_image{path, width?, colors?}", "Render an image in the terminal using Pillow. True-colour output is used when the terminal supports it.", ['print_image{"molecule.png", 48}']),
     "draw_bar_chart": ("Data Analysis", "draw_bar_chart{values, labels?}", "Render a terminal bar chart. For chart options, use BarChart in an embedded Python block.", ['draw_bar_chart{[3, 5, 2], ["A", "B", "C"]}']),
     "draw_line_chart": ("Data Analysis", "draw_line_chart{values, labels?}", "Render a terminal line chart.", ['draw_line_chart{[3, 5, 2], ["Mon", "Tue", "Wed"]}']),
     "draw_area_chart": ("Data Analysis", "draw_area_chart{values, labels?}", "Render a terminal area chart.", ['draw_area_chart{[3, 5, 2], ["Mon", "Tue", "Wed"]}']),
@@ -646,8 +644,6 @@ _HELP_TOPICS = {
     "files": ("File Functions", ["read_text{path, encoding?}", "read_lines{path, encoding?}", "read_csv{path, delimiter?, encoding?, header?}", "read_json{path, encoding?}", "write_text{path, content, encoding?}", "write_csv{path, rows, delimiter?, encoding?}", "write_json{path, value, encoding?, indent?}", "file_exists{path}", "list_files{directory?, pattern?}"]),
     "chemistry": ("Chemistry Functions", ["molar_mass{formula}", "count_atoms{formula, element_symbol}", "empirical_formula{formula}", "element{symbol, field?}"]),
     "data_analysis": ("Data Analysis Tools", [
-        "print_image{path, width?, colors?}",
-        "image_to_terminal(path, width=48, colors=None) inside Python code",
         "draw_bar_chart{values, labels?}",
         "draw_line_chart{values, labels?}",
         "draw_area_chart{values, labels?}",
@@ -766,6 +762,674 @@ _STDLIB_HELP = {
             "exists{path}, is_file{path}, is_dir{path}",
             "read_text{path, encoding?}, write_text{path, content, encoding?}",
             "File reads and writes operate with the current process permissions.",
+        ],
+    ),
+    "constants": (
+        "Physical and chemical constants in SI units unless noted.",
+        [
+            "AVOGADRO, GAS_CONSTANT, GAS_CONSTANT_ATM, BOLTZMANN, PLANCK, SPEED_OF_LIGHT, ... — physical constants; 23 constants.",
+            "Example: constants::AVOGADRO  # 6.02214076e+23",
+        ],
+    ),
+    "units": (
+        "Unit conversion between common scientific units.",
+        [
+            "convert{value, source, target} — Convert a value between units, e.g. convert{1, \"atm\", \"kPa\"}.",
+            "units{} — List supported units grouped by quantity.",
+            "celsius_to_kelvin{value} — Convert degrees Celsius to kelvin.",
+            "kelvin_to_celsius{value} — Convert kelvin to degrees Celsius.",
+            "celsius_to_fahrenheit{value} — Convert degrees Celsius to degrees Fahrenheit.",
+            "fahrenheit_to_celsius{value} — Convert degrees Fahrenheit to degrees Celsius.",
+            "Example: units::convert{1, \"atm\", \"kPa\"}  # 101.325",
+        ],
+    ),
+    "chem": (
+        "Chemistry calculations: gases, pH, solutions, stoichiometry, thermodynamics, kinetics.",
+        [
+            "ideal_gas_pressure{moles, temperature_k, volume_l} — Pressure in atm from n (mol), T (K), V (L).",
+            "ideal_gas_volume{moles, temperature_k, pressure_atm} — Volume in litres from n (mol), T (K), P (atm).",
+            "ideal_gas_moles{pressure_atm, volume_l, temperature_k} — Moles from P (atm), V (L), T (K).",
+            "ideal_gas_temperature{pressure_atm, volume_l, moles} — Temperature in kelvin from P (atm), V (L), n (mol).",
+            "combined_gas_law{p1, v1, t1, p2?, v2?, t2?} — Solve P1 V1 / T1 = P2 V2 / T2 for the one value left out (None).",
+            "ph{hydronium_molar} — pH from [H+] in mol/L.",
+            "poh{hydroxide_molar} — pOH from [OH-] in mol/L.",
+            "h_from_ph{ph_value} — [H+] in mol/L from pH.",
+            "oh_from_ph{ph_value} — [OH-] in mol/L from pH at 25 C.",
+            "ph_weak_acid{concentration, ka} — pH of a weak acid solution (exact quadratic solution).",
+            "ph_weak_base{concentration, kb} — pH of a weak base solution at 25 C (exact quadratic solution).",
+            "henderson_hasselbalch{pka, base_molar, acid_molar} — Buffer pH = pKa + log10([A-]/[HA]).",
+            "molarity{moles, volume_l} — Concentration in mol/L.",
+            "moles_from_molarity{concentration, volume_l} — Moles of solute from concentration (mol/L) and volume (L).",
+            "dilution_volume{c1, c2, v2} — Stock volume V1 needed to make volume V2 at concentration C2 (C1 V1 = C2 V2).",
+            "dilution_concentration{c1, v1, v2} — Final concentration C2 after diluting volume V1 at C1 to volume V2.",
+            "moles_from_mass{mass_g, molar_mass_g_mol} — Moles from mass (g) and molar mass (g/mol).",
+            "mass_from_moles{moles, molar_mass_g_mol} — Mass (g) from moles and molar mass (g/mol).",
+            "particles_from_moles{moles} — Number of particles in a number of moles.",
+            "moles_from_particles{particles} — Moles from a number of particles.",
+            "percent_yield{actual, theoretical} — Percent yield = actual / theoretical * 100.",
+            "percent_error{measured, accepted} — Percent error relative to an accepted value.",
+            "density{mass, volume} — Density = mass / volume.",
+            "limiting_reagent{moles_a, coefficient_a, moles_b, coefficient_b} — Return 'a' or 'b' for the limiting reagent ('both' if exactly balanced).",
+            "heat_energy{mass_g, specific_heat, delta_t} — q = m c dT in joules (specific heat in J/(g K)).",
+            "gibbs_free_energy{delta_h, temperature_k, delta_s} — Delta G = Delta H - T Delta S (consistent units, e.g. J/mol and J/(mol K)).",
+            "equilibrium_constant{delta_g_j_mol, temperature_k?} — K = exp(-Delta G / R T) with Delta G in J/mol.",
+            "nernst_potential{standard_potential, electrons, reaction_quotient, temperature_k?} — Cell potential E = E0 - (R T / n F) ln Q, in volts.",
+            "half_life_remaining{initial, half_life, elapsed} — Amount left after a time, given the half-life (same time units).",
+            "half_life_from_rate{rate_constant} — Half-life of a first-order process, ln 2 / k.",
+            "arrhenius_rate{pre_exponential, activation_energy_j_mol, temperature_k} — Rate constant k = A exp(-Ea / R T).",
+            "Example: chem::ph{0.001}  # 3.0",
+        ],
+    ),
+    "chem::formula": (
+        "Parse chemical formulas, compute masses, and balance equations.",
+        [
+            "parse_formula{formula} — Count atoms per element, e.g. Ca(OH)2 gives {Ca: 1, O: 2, H: 2}.",
+            "atomic_mass{symbol} — Standard atomic weight of an element symbol, in g/mol.",
+            "atomic_number{symbol} — Atomic number of an element symbol.",
+            "symbol_from_number{number} — Element symbol for an atomic number (1-118).",
+            "formula_mass{formula} — Molar mass of a formula in g/mol, e.g. CuSO4.5H2O.",
+            "atom_total{formula} — Total number of atoms in one formula unit.",
+            "percent_composition{formula} — Mass percent of each element in a formula.",
+            "hill_formula{formula} — Rewrite a formula in Hill order (C, H, then alphabetical).",
+            "mass_to_moles{mass_g, formula} — Moles in a given mass (g) of a substance.",
+            "moles_to_mass{moles, formula} — Mass (g) of a given number of moles.",
+            "molecular_formula{empirical, molar_mass} — Molecular formula from an empirical formula and the measured molar mass.",
+            "balance_equation{equation} — Balance a chemical equation, e.g. H2 + O2 -> H2O gives 2 H2 + O2 -> 2 H2O.",
+            "is_balanced{equation} — True if the atoms on both sides of an equation (with coefficients) match.",
+            "Example: chem::formula::balance_equation{\"H2 + O2 -> H2O\"}  # 2 H2 + O2 -> 2 H2O",
+        ],
+    ),
+    "math::numbers": (
+        "Number theory, combinatorics, base conversion, and small numeric helpers.",
+        [
+            "is_prime{n} — True if n is a prime number.",
+            "primes_up_to{n} — All primes <= n (sieve of Eratosthenes).",
+            "next_prime{n} — Smallest prime strictly greater than n.",
+            "prime_factors{n} — Prime factors of n with multiplicity.",
+            "divisors{n} — All positive divisors of n in ascending order.",
+            "is_perfect{n} — True if n equals the sum of its proper divisors.",
+            "is_perfect_square{n} — True if n is a perfect square.",
+            "fibonacci{n} — The n-th Fibonacci number (F0 = 0, F1 = 1).",
+            "fibonacci_sequence{count} — The first `count` Fibonacci numbers.",
+            "binomial{n, k} — Binomial coefficient: ways to choose k of n.",
+            "permutations_count{n, k?} — Number of ordered arrangements of k out of n (k defaults to n).",
+            "digits{n, base?} — Digits of a non-negative integer, most significant first.",
+            "digit_sum{n, base?} — Sum of the digits of n.",
+            "collatz_steps{n} — Steps for the Collatz sequence of n to reach 1.",
+            "mod_pow{base, exponent, modulus} — base ** exponent mod modulus.",
+            "mod_inverse{value, modulus} — Modular multiplicative inverse of value mod modulus.",
+            "to_base{n, base} — Write an integer in base 2-36 as text.",
+            "from_base{text, base} — Parse text written in base 2-36 into an integer.",
+            "to_roman{n} — Convert 1-3999 to Roman numerals.",
+            "from_roman{text} — Convert Roman numerals to an integer.",
+            "is_even{n} — True if the integer n is even.",
+            "is_odd{n} — True if the integer n is odd.",
+            "sign{x} — -1, 0, or 1 according to the sign of x.",
+            "clamp{x, low, high} — Limit x to the range [low, high].",
+            "lerp{start, end, t} — Linear interpolation: start + (end - start) * t.",
+            "round_to{x, step} — Round x to the nearest multiple of step.",
+            "Example: math::numbers::prime_factors{360}  # [2, 2, 2, 3, 3, 5]",
+        ],
+    ),
+    "math::linalg": (
+        "Vectors and matrices as plain lists, e.g. [1, 2, 3] and [[1, 2], [3, 4]].",
+        [
+            "dot{a, b} — Dot product of two vectors.",
+            "cross{a, b} — Cross product of two 3-D vectors.",
+            "norm{v} — Euclidean length of a vector.",
+            "vector_add{a, b} — Element-wise sum of two vectors.",
+            "vector_subtract{a, b} — Element-wise difference a - b.",
+            "vector_scale{v, factor} — Multiply every element of a vector by a number.",
+            "unit_vector{v} — Scale a vector to length 1.",
+            "angle_between{a, b} — Angle between two vectors in radians.",
+            "distance{a, b} — Euclidean distance between two points.",
+            "identity{n} — The n x n identity matrix.",
+            "transpose{m} — Swap the rows and columns of a matrix.",
+            "matrix_add{a, b} — Element-wise sum of two matrices.",
+            "matrix_scale{m, factor} — Multiply every element of a matrix by a number.",
+            "matrix_multiply{a, b} — Matrix product a x b.",
+            "trace{m} — Sum of the diagonal of a square matrix.",
+            "determinant{m} — Determinant of a square matrix.",
+            "inverse{m} — Inverse of a square matrix.",
+            "solve{a, b} — Solve the linear system a x = b for x.",
+            "Example: math::linalg::matrix_multiply{[[1, 2], [3, 4]], [[0, 1], [1, 0]]}  # [[2, 1], [4, 3]]",
+        ],
+    ),
+    "math::data": (
+        "Data analysis helpers. Functions take a list of numbers, e.g. [1, 2, 3].",
+        [
+            "value_range{values} — Largest value minus smallest value.",
+            "percentile{values, percent} — The p-th percentile (0-100) using linear interpolation.",
+            "iqr{values} — Interquartile range (75th minus 25th percentile).",
+            "outliers{values} — Values beyond 1.5 x IQR from the quartiles.",
+            "weighted_mean{values, weights} — Mean of values using the given weights.",
+            "rms{values} — Root mean square.",
+            "covariance{xs, ys} — Sample covariance of two equally long lists.",
+            "correlation{xs, ys} — Pearson correlation coefficient of two equally long lists.",
+            "zscores{values} — Standard scores (value - mean) / sample standard deviation.",
+            "normalize{values} — Rescale values to the range 0-1 (min-max).",
+            "cumulative_sum{values} — Running totals.",
+            "moving_average{values, window} — Simple moving average over a window of the given size.",
+            "differences{values} — Differences between consecutive values.",
+            "linear_regression{xs, ys} — Least-squares line through points: returns slope, intercept, r_squared.",
+            "histogram_counts{values, bins} — Count values in equal-width bins between the minimum and maximum.",
+            "Example: math::data::linear_regression{[1, 2, 3], [2, 4, 6]}",
+        ],
+    ),
+    "math::probability": (
+        "Probability distributions and Bayes' rule.",
+        [
+            "normal_pdf{x, mean?, sd?} — Normal probability density at x.",
+            "normal_cdf{x, mean?, sd?} — Probability that a normal variable is at most x.",
+            "normal_inverse{p, mean?, sd?} — The x where the normal cumulative probability equals p.",
+            "normal_between{low, high, mean?, sd?} — Probability that a normal variable falls between low and high.",
+            "binomial_pmf{k, n, p} — Probability of exactly k successes in n trials.",
+            "binomial_cdf{k, n, p} — Probability of at most k successes in n trials.",
+            "poisson_pmf{k, rate} — Probability of exactly k events when the average is rate.",
+            "poisson_cdf{k, rate} — Probability of at most k events when the average is rate.",
+            "geometric_pmf{k, p} — Probability that the first success happens on trial k (k = 1, 2, ...).",
+            "exponential_pdf{x, rate} — Exponential probability density.",
+            "exponential_cdf{x, rate} — Probability that an exponential variable is at most x.",
+            "uniform_cdf{x, low, high} — Probability that a uniform variable on [low, high] is at most x.",
+            "expected_value{values, probabilities} — Probability-weighted average of values.",
+            "variance_discrete{values, probabilities} — Variance of a discrete distribution.",
+            "entropy{probabilities, base?} — Shannon entropy of a probability distribution.",
+            "bayes{prior, true_positive_rate, false_positive_rate} — P(condition | positive test) from the prior and the test's error rates.",
+            "birthday_probability{people, days?} — Probability that at least two of `people` share a birthday.",
+            "Example: math::probability::normal_cdf{1.96}  # 0.975",
+        ],
+    ),
+    "math::calculus": (
+        "Numeric calculus on expressions written as text such as \"x**2 + 1\", and polynomial helpers.",
+        [
+            "compile{expression} — Turn text such as 'x**2 + sin(x)' into a safe one-variable function.",
+            "evaluate{expression, x} — Evaluate an expression in x at a value.",
+            "table{expression, start, stop, count} — [x, f(x)] pairs at `count` evenly spaced points.",
+            "derivative_at{expression, x, step?} — Numeric derivative at a point (five-point formula).",
+            "second_derivative_at{expression, x, step?} — Numeric second derivative at a point.",
+            "integrate{expression, start, stop, intervals?} — Definite integral by Simpson's rule.",
+            "find_root{expression, low, high, tolerance?} — A root between low and high found by bisection (needs a sign change).",
+            "newton_root{expression, guess, tolerance?, max_steps?} — A root found by Newton's method from a starting guess.",
+            "minimize{expression, low, high, tolerance?} — x in [low, high] that minimises the expression (golden-section search).",
+            "poly_eval{coefficients, x} — Evaluate a polynomial; coefficients run from the highest power down.",
+            "poly_derivative{coefficients} — Derivative of a polynomial (highest power first).",
+            "poly_integral{coefficients, constant?} — Antiderivative of a polynomial (highest power first).",
+            "poly_add{first_poly, second_poly} — Sum of two polynomials.",
+            "poly_multiply{first_poly, second_poly} — Product of two polynomials.",
+            "quadratic_roots{a, b, c} — Roots of a x^2 + b x + c (complex numbers when there are no real roots).",
+            "poly_roots{coefficients} — All roots of a polynomial (real roots as numbers, others complex).",
+            "Example: math::calculus::integrate{\"x**2\", 0, 3}  # 9.0",
+        ],
+    ),
+    "math::inference": (
+        "Statistical inference: t distribution, confidence intervals, t tests, chi-square tests.",
+        [
+            "t_cdf{x, df} — Probability that a Student t variable is at most x.",
+            "t_pdf{x, df} — Student t probability density at x.",
+            "t_critical{confidence, df} — Two-sided critical t value, e.g. 0.95 with df = 10 gives 2.228.",
+            "standard_error{values} — Standard error of the mean.",
+            "confidence_interval{values, confidence?} — Confidence interval for the mean: mean, lower, upper, margin.",
+            "t_test_one_sample{values, hypothesized_mean} — One-sample t test against a hypothesised mean: t, df, p_value (two-sided).",
+            "t_test_paired{first_values, second_values} — Paired t test on the differences: t, df, p_value (two-sided).",
+            "t_test_welch{first_values, second_values} — Welch two-sample t test (unequal variances): t, df, p_value (two-sided).",
+            "cohens_d{first_values, second_values} — Effect size: difference of means in pooled standard deviations.",
+            "z_score{value, mean, sd} — How many standard deviations a value is from the mean.",
+            "chi_square_p{statistic, df} — Upper-tail probability of a chi-square statistic.",
+            "chi_square_test{observed, expected} — Chi-square goodness-of-fit test: statistic, df, p_value.",
+            "sample_size_mean{sd, margin, confidence?} — Sample size needed to estimate a mean within a margin of error.",
+            "Example: math::inference::confidence_interval{[9.8, 10.1, 10.0, 9.9, 10.2]}",
+        ],
+    ),
+    "sequences": (
+        "Slicing, chunking, searching, and combinatorics for lists.",
+        [
+            "first{values, default?} — First item, or default when empty.",
+            "last{values, default?} — Last item, or default when empty.",
+            "nth{values, index, default?} — Item at index (negative counts from the end), or default.",
+            "take{values, n} — First n items.",
+            "drop{values, n} — Everything after the first n items.",
+            "take_last{values, n} — Last n items.",
+            "chunk{values, size} — Split into consecutive pieces of at most `size` items.",
+            "window{values, size} — Sliding windows of exactly `size` items.",
+            "rotate{values, steps} — Rotate left by steps (negative rotates right).",
+            "interleave{left, right} — Alternate items from two lists; leftovers are appended.",
+            "flatten_deep{values} — Flatten nested lists to any depth.",
+            "repeat{value, count} — A list holding `value` repeated `count` times.",
+            "index_of{values, item} — Index of the first match, or -1.",
+            "indices_of{values, item} — Every index where item occurs.",
+            "min_index{values} — Index of the smallest item.",
+            "max_index{values} — Index of the largest item.",
+            "range_list{start, stop, step?} — Numbers from start up to (not including) stop.",
+            "linspace{start, stop, count} — `count` evenly spaced numbers from start to stop, inclusive.",
+            "combinations{values, size} — All unordered selections of `size` items.",
+            "permutations{values, size?} — All ordered arrangements of `size` items (default: all of them).",
+            "cartesian{left, right} — Every [a, b] pair from two lists.",
+            "dedupe{values} — Remove duplicates but keep the original order.",
+            "split_at{values, index} — Split a list in two at an index.",
+            "Example: sequences::chunk{[1, 2, 3, 4, 5], 2}  # [[1, 2], [3, 4], [5]]",
+        ],
+    ),
+    "sets": (
+        "Set operations on lists. Order of first appearance is kept and duplicates are removed.",
+        [
+            "unique_of{values} — Remove duplicates, keeping order.",
+            "union{lists...} — Items that appear in any list.",
+            "intersection{lists...} — Items that appear in every list.",
+            "difference{first_values, second_values} — Items in the first list but not the second.",
+            "symmetric_difference{first_values, second_values} — Items in exactly one of the two lists.",
+            "is_subset{candidate, whole} — True if every item of candidate is in whole.",
+            "is_superset{whole, candidate} — True if whole contains every item of candidate.",
+            "is_disjoint{first_values, second_values} — True if the lists share no items.",
+            "jaccard{first_values, second_values} — Overlap between two lists: shared items divided by all items (0 to 1).",
+            "powerset{values} — Every subset of a list (up to 16 items).",
+            "contains_all{values, items...} — True if the list contains every given item.",
+            "Example: sets::intersection{[1, 2, 3], [2, 3, 4]}  # [2, 3]",
+        ],
+    ),
+    "maps": (
+        "Dictionary helpers: merge, invert, pick, nested get/set, flatten.",
+        [
+            "keys{mapping} — List of keys.",
+            "values{mapping} — List of values.",
+            "pairs{mapping} — List of [key, value] pairs.",
+            "from_pairs{entries} — Dictionary from a list of [key, value] pairs.",
+            "size{mapping} — Number of entries.",
+            "has_key{mapping, key} — True if the key exists.",
+            "get_or{mapping, key, default?} — Value for key, or default if missing.",
+            "merge{mappings...} — Combine dictionaries; later ones win.",
+            "invert{mapping} — Swap keys and values.",
+            "pick{mapping, names...} — A copy with only the given keys.",
+            "omit{mapping, names...} — A copy without the given keys.",
+            "sort_by_key{mapping, descending?} — A copy ordered by key.",
+            "sort_by_value{mapping, descending?} — A copy ordered by value.",
+            "deep_get{mapping, path, default?} — Read a nested value using a dotted path such as 'a.b.0'.",
+            "deep_set{mapping, path, value} — A copy with a nested value set by dotted path (missing levels are created).",
+            "flatten_keys{mapping, separator?} — Turn nested dictionaries into one level with joined keys.",
+            "unflatten_keys{mapping, separator?} — Undo flatten_keys: split keys on the separator into nested dictionaries.",
+            "count_values{items} — Dictionary of how many times each item appears in a list.",
+            "Example: maps::deep_get{config, \"db.port\"}  # config is a dictionary like {\"db\": {\"port\": 5432}}",
+        ],
+    ),
+    "tables": (
+        "Work with tables stored as lists of dictionaries (rows), e.g. from read_csv.",
+        [
+            "parse_csv{text, delimiter?} — Parse CSV text (with a header row) into a list of dictionaries.",
+            "to_csv{rows, delimiter?} — Turn rows into CSV text with a header line.",
+            "columns{rows} — Column names in order of first appearance.",
+            "column{rows, name} — All values in one column.",
+            "select{rows, names...} — Keep only the named columns.",
+            "where{rows, name, value} — Rows where a column equals a value.",
+            "sort_rows{rows, name, descending?} — Sort rows by a column.",
+            "group_by{rows, name} — Group rows into a dictionary keyed by a column's values.",
+            "unique_values{rows, name} — Distinct values in a column, in order of appearance.",
+            "add_column{rows, name, values} — Return new rows with an extra column filled from a list.",
+            "to_matrix{rows, names...} — Rows as lists of values (for the named columns, or all columns).",
+            "Example: tables::sort_rows{rows, \"mass\", True}",
+        ],
+    ),
+    "graphs": (
+        "Graph algorithms. A graph is a dictionary of node: neighbours, e.g. {\"a\": [\"b\"]}, or with weights {\"a\": {\"b\": 2}}.",
+        [
+            "edges_to_graph{edges, directed?} — Build a graph from [from, to] or [from, to, weight] edges.",
+            "nodes{graph} — All nodes of a graph.",
+            "edge_count{graph, directed?} — Number of edges (set directed to false to count each two-way link once).",
+            "neighbors{graph, node} — Nodes reachable from a node in one step.",
+            "degree{graph, node} — Number of edges leaving a node.",
+            "bfs{graph, start} — Nodes in breadth-first order from a start node.",
+            "dfs{graph, start} — Nodes in depth-first order from a start node.",
+            "shortest_path{graph, start, goal} — Fewest-step path from start to goal, or None.",
+            "dijkstra{graph, start, goal} — Cheapest weighted path: returns distance and path, or None if unreachable.",
+            "topological_sort{graph} — Order nodes so every edge points forward (error if there is a cycle).",
+            "has_cycle{graph} — True if a directed graph contains a cycle.",
+            "connected_components{graph} — Groups of nodes that are linked to each other (edges treated as two-way).",
+            "is_connected{graph} — True if all nodes belong to one connected group.",
+            "Example: graphs::shortest_path{g, \"a\", \"c\"}  # g = {\"a\": [\"b\"], \"b\": [\"c\"], \"c\": []} gives [\"a\", \"b\", \"c\"]",
+        ],
+    ),
+    "text::utils": (
+        "Padding, case conversion, slugs, wrapping, and similarity for text.",
+        [
+            "pad_left{text, width, fill?} — Pad on the left to a minimum width.",
+            "pad_right{text, width, fill?} — Pad on the right to a minimum width.",
+            "center{text, width, fill?} — Centre within a minimum width.",
+            "truncate{text, length, suffix?} — Shorten to at most `length` characters, ending with suffix when cut.",
+            "words{text} — Split into words (letters and digits).",
+            "word_count{text} — Number of words.",
+            "lines{text} — Split into lines without line endings.",
+            "snake_case{text} — hello_world",
+            "kebab_case{text} — hello-world",
+            "camel_case{text} — helloWorld",
+            "pascal_case{text} — HelloWorld",
+            "slugify{text} — URL-friendly lowercase text with hyphens.",
+            "is_palindrome{text} — True if text reads the same backwards, ignoring case, spaces and punctuation.",
+            "is_numeric{text} — True if text can be read as a number.",
+            "levenshtein{first, second} — Edit distance: fewest single-character changes turning one text into the other.",
+            "similarity{first, second} — Similarity from 0 (different) to 1 (identical).",
+            "wrap{text, width} — Wrap text into a list of lines of at most `width` characters.",
+            "indent{text, prefix?} — Add a prefix to the start of every non-empty line.",
+            "dedent{text} — Remove common leading whitespace from every line.",
+            "remove_prefix{text, prefix} — Remove a prefix if present.",
+            "remove_suffix{text, suffix} — Remove a suffix if present.",
+            "repeat_text{text, count} — Repeat text `count` times.",
+            "contains_any{text, parts...} — True if text contains any of the given pieces.",
+            "Example: text::utils::snake_case{\"Hello World\"}  # hello_world",
+        ],
+    ),
+    "regex": (
+        "Regular-expression matching, extraction, splitting, and replacing.",
+        [
+            "is_valid{pattern} — True if the pattern is a valid regular expression.",
+            "is_match{pattern, text, flags?} — True if the pattern matches anywhere in the text.",
+            "full_match{pattern, text, flags?} — True if the pattern matches the whole text.",
+            "search{pattern, text, flags?} — The first matching piece of text, or None.",
+            "first_index{pattern, text, flags?} — Position of the first match, or -1.",
+            "find_all{pattern, text, flags?} — Every non-overlapping match as text.",
+            "count_matches{pattern, text, flags?} — How many non-overlapping matches there are.",
+            "groups{pattern, text, flags?} — The capture groups of the first match, or None.",
+            "named_groups{pattern, text, flags?} — Named capture groups of the first match as a dictionary, or None.",
+            "find_all_groups{pattern, text, flags?} — Capture groups of every match, one list per match.",
+            "split_by{pattern, text, flags?} — Split text wherever the pattern matches.",
+            "replace_all{pattern, replacement, text, flags?} — Replace every match (use \\1 or \\g<name> in the replacement for groups).",
+            "replace_first{pattern, replacement, text, flags?} — Replace only the first match.",
+            "escape_text{text} — Escape special characters so text matches literally.",
+            "extract_numbers{text} — Every number in the text (integers, decimals, exponents) as numbers.",
+            "Example: regex::find_all{\"[0-9]+\", \"a1 b22 c333\"}  # [\"1\", \"22\", \"333\"]",
+        ],
+    ),
+    "validate": (
+        "Check whether text looks like an email, URL, IP address, UUID, date, CAS number, and more.",
+        [
+            "is_email{text} — True for a plausible email address.",
+            "is_url{text} — True for an http, https, or ftp URL with a host.",
+            "is_ipv4{text} — True for a dotted IPv4 address.",
+            "is_ipv6{text} — True for an IPv6 address.",
+            "is_uuid{text} — True for a UUID such as 123e4567-e89b-12d3-a456-426614174000.",
+            "is_hex_color{text} — True for #rgb or #rrggbb.",
+            "is_integer_text{text} — True if text is a whole number such as -12.",
+            "is_float_text{text} — True if text can be read as a decimal number.",
+            "is_iso_date{text} — True for a real calendar date written YYYY-MM-DD.",
+            "is_iso_datetime{text} — True for an ISO 8601 date and time such as 2026-10-24T11:57:14.",
+            "is_json{text} — True if text is valid JSON.",
+            "is_identifier{text} — True if text is a valid variable name.",
+            "is_ascii{text} — True if every character is plain ASCII.",
+            "luhn_valid{text} — True if a card or ID number passes the Luhn checksum.",
+            "is_isbn{text} — True for a valid ISBN-10 or ISBN-13.",
+            "is_cas_number{text} — True for a valid CAS Registry Number such as 7732-18-5 (water).",
+            "is_in_range{value, low, high} — True if low <= value <= high.",
+            "Example: validate::is_email{\"ada@example.com\"}  # True",
+        ],
+    ),
+    "fmt": (
+        "Number and table formatting, significant figures, and number words.",
+        [
+            "thousands{number, decimals?} — Group digits with commas, e.g. 1,234,567.89.",
+            "fixed{number, decimals?} — Fixed number of decimal places.",
+            "scientific{number, digits?} — Scientific notation with the given number of significant digits.",
+            "percent{fraction, decimals?} — A fraction written as a percentage: 0.256 gives 25.6%.",
+            "ordinal{number} — 1st, 2nd, 3rd, 4th, ...",
+            "human_bytes{count, decimals?} — Sizes such as 1.5 MB (powers of 1000).",
+            "si_format{number, unit?, digits?} — Write with an SI prefix, e.g. 0.0000123 gives 12.3 u.",
+            "sig_figs{number, figures} — Round a number to a number of significant figures.",
+            "sig_figs_text{number, figures} — Round to significant figures as text, keeping trailing zeros (e.g. 2.50).",
+            "count_sig_figs{text} — Count significant figures in text such as 0.00120 (3); trailing zeros of whole numbers do not count.",
+            "plural{count, singular, plural_form?} — Pick singular or plural: 1 mole, 2 moles.",
+            "bar{value, maximum, width?} — A text progress bar such as [#####-----] 50%.",
+            "to_words{number} — An integer in English words: 1234 gives one thousand two hundred thirty-four.",
+            "table{rows, headers?} — Draw a text table from a list of rows (lists), with optional headers.",
+            "Example: fmt::sig_figs_text{0.00123456, 3}  # 0.00123",
+        ],
+    ),
+    "encoding": (
+        "Base64, hex, URL, HTML, and character-code encoding of text (UTF-8).",
+        [
+            "base64_encode{text} — Encode text as Base64.",
+            "base64_decode{text} — Decode Base64 into text.",
+            "base64url_encode{text} — Encode text as URL-safe Base64 (no padding).",
+            "base64url_decode{text} — Decode URL-safe Base64 (padding optional).",
+            "hex_encode{text} — Encode text as hexadecimal.",
+            "hex_decode{text} — Decode hexadecimal into text.",
+            "url_encode{text} — Percent-encode text for use in a URL.",
+            "url_decode{text} — Decode percent-encoded text.",
+            "html_escape{text} — Escape & < > and quotes for HTML.",
+            "html_unescape{text} — Turn HTML entities back into characters.",
+            "char_codes{text} — Unicode code points of every character.",
+            "from_char_codes{codes} — Build text from Unicode code points.",
+            "Example: encoding::base64_encode{\"hello\"}  # aGVsbG8=",
+        ],
+    ),
+    "hashing": (
+        "Checksums, message digests, HMAC, and random identifiers.",
+        [
+            "md5{text} — MD5 hex digest (not for security).",
+            "sha1{text} — SHA-1 hex digest (not for security).",
+            "sha256{text} — SHA-256 hex digest.",
+            "sha512{text} — SHA-512 hex digest.",
+            "blake2b{text} — BLAKE2b hex digest.",
+            "hmac_sha256{key, text} — HMAC-SHA256 hex digest of text using a secret key.",
+            "crc32{text} — CRC-32 checksum as an integer.",
+            "file_sha256{path} — SHA-256 hex digest of a file's contents.",
+            "uuid4{} — A random UUID.",
+            "token_hex{nbytes?} — Cryptographically secure random hex text of `nbytes` bytes.",
+            "Example: hashing::sha256{\"abc\"}",
+        ],
+    ),
+    "ciphers": (
+        "Classic ciphers for puzzles and teaching (not secure).",
+        [
+            "caesar{text, shift} — Shift every letter forward by `shift` places.",
+            "caesar_decode{text, shift} — Undo a Caesar shift.",
+            "rot13{text} — ROT13 (applying it twice gives the original).",
+            "atbash{text} — Swap each letter with its mirror (a-z, b-y, ...).",
+            "vigenere{text, key} — Encrypt with a repeating keyword.",
+            "vigenere_decode{text, key} — Decrypt text made with vigenere.",
+            "morse_encode{text} — Text to Morse code (letters separated by spaces, words by ' / ').",
+            "morse_decode{text} — Morse code back to text.",
+            "rail_fence{text, rails} — Zig-zag transposition cipher with the given number of rails.",
+            "rail_fence_decode{text, rails} — Undo rail_fence.",
+            "Example: ciphers::caesar{\"Hello\", 3}  # Khoor",
+        ],
+    ),
+    "colors": (
+        "Colour conversion and contrast. Colours are hex text like #ff8800 or [r, g, b] lists (0-255).",
+        [
+            "hex_to_rgb{color} — Convert hex text or a colour name to [r, g, b].",
+            "rgb_to_hex{rgb} — Convert [r, g, b] (0-255) to hex text.",
+            "rgb_to_hsl{color} — Convert a colour to [hue 0-360, saturation 0-100, lightness 0-100].",
+            "hsl_to_rgb{hue, saturation, lightness} — Convert hue (0-360), saturation and lightness (0-100) to [r, g, b].",
+            "rgb_to_hsv{color} — Convert a colour to [hue 0-360, saturation 0-100, value 0-100].",
+            "blend{first_color, second_color, amount?} — Mix two colours; amount 0 gives the first, 1 the second.",
+            "lighten{color, amount} — Move a colour towards white by amount (0-1).",
+            "darken{color, amount} — Move a colour towards black by amount (0-1).",
+            "complement{color} — The colour with its hue rotated by 180 degrees.",
+            "luminance{color} — Relative luminance (WCAG), 0 for black to 1 for white.",
+            "contrast_ratio{first_color, second_color} — WCAG contrast ratio between two colours (1 to 21).",
+            "is_light{color} — True if black text would be more readable on this colour than white.",
+            "Example: colors::rgb_to_hex{[255, 136, 0]}  # #ff8800",
+        ],
+    ),
+    "geometry": (
+        "Areas, volumes, distances, and polygon helpers (angles in degrees).",
+        [
+            "circle_area{radius} — Area of a circle.",
+            "circle_circumference{radius} — Circumference of a circle.",
+            "sphere_volume{radius} — Volume of a sphere.",
+            "sphere_area{radius} — Surface area of a sphere.",
+            "cylinder_volume{radius, height} — Volume of a cylinder.",
+            "cylinder_area{radius, height} — Total surface area of a cylinder.",
+            "cone_volume{radius, height} — Volume of a cone.",
+            "triangle_area{base, height} — Area of a triangle from base and height.",
+            "triangle_area_sides{a, b, c} — Area of a triangle from its three side lengths (Heron's formula).",
+            "triangle_angles{a, b, c} — The three angles (degrees) opposite sides a, b, c.",
+            "regular_polygon_area{sides, length} — Area of a regular polygon with the given number of sides and side length.",
+            "distance{p, q} — Distance between two points of any equal dimension.",
+            "midpoint{p, q} — Midpoint between two points.",
+            "slope{p, q} — Slope of the line through two [x, y] points.",
+            "rotate_point{point, degrees_angle, center?} — Rotate an [x, y] point counter-clockwise about a centre (default origin).",
+            "polygon_area{points} — Area of a polygon from its vertices (shoelace formula).",
+            "polygon_perimeter{points} — Perimeter of a polygon from its vertices.",
+            "centroid{points} — Average position of a set of [x, y] points.",
+            "bounding_box{points} — [min_x, min_y, max_x, max_y] around a set of points.",
+            "point_in_polygon{point, polygon} — True if a point lies inside a polygon (ray casting).",
+            "convex_hull{points} — Vertices of the convex hull in counter-clockwise order.",
+            "line_intersection{p1, p2, p3, p4} — Intersection of line p1-p2 with line p3-p4, or None if parallel.",
+            "Example: geometry::polygon_area{[[0, 0], [4, 0], [4, 3]]}  # 6.0",
+        ],
+    ),
+    "physics": (
+        "Physics formulas in SI units: motion, energy, waves, light, electricity, and orbits.",
+        [
+            "velocity_after{initial_velocity, acceleration, time} — Final velocity v = v0 + a t.",
+            "distance_traveled{initial_velocity, acceleration, time} — Distance s = v0 t + a t^2 / 2.",
+            "kinetic_energy{mass, velocity} — Kinetic energy 1/2 m v^2 in joules.",
+            "potential_energy{mass, height, gravity?} — Gravitational potential energy m g h in joules.",
+            "momentum{mass, velocity} — Momentum m v.",
+            "force{mass, acceleration} — Force F = m a in newtons.",
+            "work{applied_force, distance, angle_degrees?} — Work done by a force over a distance at an angle (degrees).",
+            "power{energy_joules, time} — Power = work / time in watts.",
+            "gravitational_force{mass_one, mass_two, distance} — Newton's law of gravitation in newtons.",
+            "escape_velocity{mass, radius} — Escape velocity from a body of given mass (kg) and radius (m).",
+            "orbital_period{central_mass, orbit_radius} — Period (s) of a circular orbit around a mass.",
+            "projectile_range{speed, angle_degrees, gravity?} — Horizontal range on level ground (no air resistance).",
+            "projectile_max_height{speed, angle_degrees, gravity?} — Peak height reached (no air resistance).",
+            "projectile_flight_time{speed, angle_degrees, gravity?} — Time in the air on level ground (no air resistance).",
+            "free_fall_time{height, gravity?} — Time to fall from rest through a height.",
+            "pendulum_period{length, gravity?} — Period of a simple pendulum for small swings.",
+            "spring_energy{spring_constant, stretch} — Energy stored in a spring, 1/2 k x^2.",
+            "wave_speed{frequency, wavelength} — Wave speed = frequency x wavelength.",
+            "frequency_from_wavelength{wavelength} — Frequency (Hz) of light with the given wavelength (m).",
+            "wavelength_from_frequency{frequency} — Wavelength (m) of light with the given frequency (Hz).",
+            "photon_energy{frequency} — Photon energy E = h f in joules.",
+            "photon_energy_from_wavelength{wavelength} — Photon energy E = h c / wavelength in joules.",
+            "de_broglie_wavelength{mass, velocity} — de Broglie wavelength h / (m v) in metres.",
+            "rydberg_wavelength{lower_level, upper_level, charge?} — Wavelength (m) of a hydrogen-like transition between two energy levels.",
+            "ohms_law_voltage{current, resistance} — Voltage V = I R.",
+            "electric_power{voltage, current} — Electric power P = V I in watts.",
+            "resistors_series{resistances...} — Total resistance of resistors in series.",
+            "resistors_parallel{resistances...} — Total resistance of resistors in parallel.",
+            "doppler_frequency{source_frequency, source_speed, observer_speed?, medium_speed?} — Observed frequency; positive speeds mean source and observer move toward each other.",
+            "mass_energy{mass} — Rest energy E = m c^2 in joules.",
+            "Example: physics::photon_energy_from_wavelength{500e-9}  # joules",
+        ],
+    ),
+    "finance": (
+        "Interest, loans, present value, and investment calculations. Rates are fractions (0.05 = 5%).",
+        [
+            "simple_interest{principal, rate, years} — Interest earned with no compounding.",
+            "compound_interest{principal, rate, years, periods_per_year?} — Final amount with interest compounded periods_per_year times a year.",
+            "continuous_compound{principal, rate, years} — Final amount with continuous compounding.",
+            "future_value{present, rate, years} — Value after growing at a yearly rate.",
+            "present_value{future, rate, years} — Today's value of an amount received in the future.",
+            "loan_payment{principal, annual_rate, years, payments_per_year?} — Regular payment that repays a loan.",
+            "loan_schedule{principal, annual_rate, years, payments_per_year?} — Each payment's split into interest and principal, with the remaining balance.",
+            "annuity_future_value{payment, rate, periods} — Value of equal payments made at the end of each period.",
+            "npv{rate, cash_flows} — Net present value; the first cash flow happens now.",
+            "irr{cash_flows} — Internal rate of return of a series of cash flows.",
+            "cagr{start_value, end_value, years} — Compound annual growth rate.",
+            "percent_change{old, new} — Percent change from old to new.",
+            "rule_of_72{rate_percent} — Approximate years to double at a yearly rate given in percent.",
+            "break_even_units{fixed_costs, price, variable_cost} — Units that must be sold to cover fixed costs.",
+            "apr_to_apy{apr, periods_per_year?} — Effective annual rate from a nominal rate.",
+            "Example: finance::loan_payment{200000, 0.06, 30}  # monthly payment",
+        ],
+    ),
+    "bits": (
+        "Bitwise operations and binary conversion on integers.",
+        [
+            "to_binary{n, width?} — Binary text of a non-negative integer, zero-padded to width.",
+            "from_binary{text} — Integer from binary text such as 1011.",
+            "popcount{n} — Number of 1 bits.",
+            "bit_length{n} — Number of bits needed to write n.",
+            "get_bit{n, index} — The bit (0 or 1) at a position, counting from the right starting at 0.",
+            "set_bit{n, index} — n with the bit at index set to 1.",
+            "clear_bit{n, index} — n with the bit at index set to 0.",
+            "toggle_bit{n, index} — n with the bit at index flipped.",
+            "bit_and{a, b} — Bitwise AND.",
+            "bit_or{a, b} — Bitwise OR.",
+            "bit_xor{a, b} — Bitwise XOR.",
+            "bit_not{n, width} — Bitwise NOT within a fixed width.",
+            "shift_left{n, count} — Shift left by count bits.",
+            "shift_right{n, count} — Shift right by count bits.",
+            "rotate_left{n, count, width} — Rotate bits left within a fixed width.",
+            "rotate_right{n, count, width} — Rotate bits right within a fixed width.",
+            "reverse_bits{n, width} — Reverse the order of the bits within a fixed width.",
+            "is_power_of_two{n} — True if n is 1, 2, 4, 8, ...",
+            "next_power_of_two{n} — Smallest power of two that is at least n.",
+            "parity{n} — 1 if the number of 1 bits is odd, else 0.",
+            "gray_code{n} — Gray-code value of n.",
+            "from_gray_code{n} — Integer from its Gray-code value.",
+            "Example: bits::popcount{255}  # 8",
+        ],
+    ),
+    "dates": (
+        "Calendar helpers on ISO dates (YYYY-MM-DD): leap years, weekdays, business days, Easter.",
+        [
+            "is_leap_year{year} — True if the year is a leap year.",
+            "days_in_month{year, month} — Number of days in a month.",
+            "day_of_year{date_text} — Day number within the year (1-366).",
+            "week_number{date_text} — ISO week number (1-53).",
+            "quarter{date_text} — Calendar quarter (1-4).",
+            "weekday_name{date_text} — Name of the weekday, e.g. Saturday.",
+            "month_name{month} — Name of a month (1-12).",
+            "is_weekend{date_text} — True for Saturday or Sunday.",
+            "add_months{date_text, months} — Add (or subtract) months, clamping to the end of shorter months.",
+            "add_years{date_text, years} — Add (or subtract) years; 29 February moves to 28 February in other years.",
+            "start_of_month{date_text} — First day of the month.",
+            "end_of_month{date_text} — Last day of the month.",
+            "days_between{first_date, second_date} — Days from the first date to the second (negative if earlier).",
+            "business_days_between{first_date, second_date} — Monday-Friday days from the first date up to, not including, the second.",
+            "add_business_days{date_text, days} — Move forward (or back) by weekdays, skipping weekends.",
+            "age_years{birth_date, on_date?} — Whole years between a birth date and another date (default: today).",
+            "date_range{start_date, end_date, step_days?} — Dates from start to end inclusive, every step_days.",
+            "format_date{date_text, pattern} — Format a date with strftime codes, e.g. %d %B %Y.",
+            "parse_date{text, pattern} — Read a date written with strftime codes and return it as an ISO date.",
+            "easter{year} — Date of Easter Sunday (Gregorian calendar).",
+            "unix_to_iso{seconds} — UTC date and time (ISO text) from Unix seconds.",
+            "iso_to_unix{iso_datetime} — Unix seconds from an ISO date or date-time (read as UTC).",
+            "Example: dates::easter{2026}  # 2026-04-05",
+        ],
+    ),
+    "timing": (
+        "Clocks, sleeping, and human-readable durations.",
+        [
+            "now_seconds{} — Seconds since the Unix epoch (wall clock).",
+            "monotonic{} — A clock that never goes backwards, for measuring intervals.",
+            "perf_counter{} — High-resolution timer for measuring short intervals.",
+            "sleep{seconds} — Pause for a number of seconds (at most 3600).",
+            "format_duration{seconds} — Write seconds as text such as 1h 02m 05s.",
+            "parse_duration{text} — Read text such as 1h30m, 90s or 2d into seconds.",
+            "Example: timing::format_duration{3725}  # 1h 02m 05s",
+        ],
+    ),
+    "sampling": (
+        "Random sampling helpers. Pass an integer seed to get repeatable results.",
+        [
+            "roll_dice{notation, seed?} — Roll dice written like 3d6+2 and return the total.",
+            "coin_flip{seed?} — heads or tails.",
+            "weighted_choice{values, weights, seed?} — Pick one item with the given relative weights.",
+            "normal{mean?, sd?, seed?} — A random number from a normal distribution.",
+            "random_ints{count, low, high, seed?} — A list of random integers between low and high inclusive.",
+            "shuffled{values, seed?} — A shuffled copy of a list.",
+            "random_string{length?, alphabet?, seed?} — Random text from letters and digits (or your own alphabet).",
+            "random_hex_color{seed?} — A random colour such as #3fa9c2.",
+            "bootstrap_resample{values, seed?} — A same-size sample drawn with replacement.",
+            "bootstrap_mean_interval{values, confidence?, resamples?, seed?} — Bootstrap confidence interval for the mean: lower, upper.",
+            "Example: sampling::roll_dice{\"3d6+2\", 42}",
+        ],
+    ),
+    "sysinfo": (
+        "Read-only information about the computer and environment.",
+        [
+            "env{name, default?} — Value of an environment variable, or default.",
+            "cwd{} — The current working directory.",
+            "home{} — The user's home directory.",
+            "platform{} — Operating system name such as linux, darwin, or win32.",
+            "os_name{} — Operating system description, e.g. Linux 6.5.",
+            "machine{} — CPU architecture such as x86_64 or arm64.",
+            "cpu_count{} — Number of logical processors.",
+            "hostname{} — The computer's network name.",
+            "username{} — The current user's login name.",
+            "python_version{} — Version of the Python interpreter running ChemQL.",
+            "Example: sysinfo::platform{}",
         ],
     ),
 }
@@ -4200,8 +4864,6 @@ python_globals = {
     "_": None,
     "Spreadsheet": Spreadsheet,
     "Vector": Vector,
-    "image_to_terminal": image_to_terminal,
-    "print_image": print_image,
     "AreaChart": AreaChart,
     "AreaChartGUI": AreaChartGUI,
     "BarChart": BarChart,
@@ -4664,10 +5326,16 @@ def evaluate_python(code):
     Otherwise it is executed and None is returned.
     """
     code = code.strip()
+    # "text"name.attr  ->  "text" + str(name.attr). Whole string literals are
+    # consumed first so quote pairs are never matched from their middle (which
+    # used to corrupt dictionaries such as {"a.b": 1, "a.c": 2}).
     code = re.sub(
         r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')'
-        r'((?:this|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)+)',
-        r'\1 + str(\2)',
+        r'((?:this|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)+)?',
+        lambda match: (
+            match.group(1) + " + str(" + match.group(2) + ")"
+            if match.group(2) else match.group(0)
+        ),
         code,
     )
     query_values = {}
@@ -4732,6 +5400,54 @@ def evaluate_python(code):
     return result
 
 
+def _mask_chemql_calls(code):
+    """Replace ChemQL calls such as `ns::name{...}` with a plain identifier.
+
+    Block headers are checked with Python's parser, which cannot read
+    `name{...}`. Quoted text is left untouched.
+    """
+    out = []
+    i = 0
+    quote = None
+    escaped = False
+    while i < len(code):
+        ch = code[i]
+        if quote is not None:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if (ch.isalpha() or ch == "_") and (i == 0 or not re.match(r"[A-Za-z0-9_:]", code[i - 1])):
+            word = re.match(r"[A-Za-z0-9_]+", code[i:]).group(0)
+            call = re.match(r"[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*\{", code[i:])
+            if call and not keyword.iskeyword(word):
+                opening = i + call.end() - 1
+                try:
+                    end = find_matching(code, opening, "{", "}")
+                except Exception:
+                    end = None
+                if end is not None and end > opening:
+                    out.append("__chemql_call")
+                    i = end + 1
+                    continue
+            out.append(word)
+            i += len(word)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def is_python_block_header(text):
     """Recognize [for ...], [if ...], etc. without requiring a colon."""
     text = text.strip()
@@ -4751,6 +5467,9 @@ def is_python_block_header(text):
         start = code.index("{{")
         end = find_matching(code, start, "{{", "}}")
         code = code[:start] + "__chemql_query_placeholder" + code[end + 2:]
+
+    # ChemQL calls like name{...} are not Python; mask them for the check.
+    code = _mask_chemql_calls(code)
 
     try:
         tree = ast.parse(code + ":\n    pass", mode="exec")
@@ -4831,21 +5550,37 @@ class ChemQLContinue(Exception):
     pass
 
 
+def _evaluate_header_expression(code):
+    """Evaluate a block-header expression, expanding ChemQL calls and queries.
+
+    The REPL's `_` (last result) is not changed by the header.
+    """
+    missing = object()
+    previous = python_globals.get("_", missing)
+    try:
+        return evaluate_python(code)
+    finally:
+        if previous is missing:
+            python_globals.pop("_", None)
+        else:
+            python_globals["_"] = previous
+
+
 def execute_for_block(header, body):
     code = header[1:-1].strip()
-    code = interpolate_python_queries(code)
 
-    tree = ast.parse(code + ":\n    pass", mode="exec")
+    split = re.fullmatch(r"for\s+(.+?)\s+in\s+(.+)", code, re.DOTALL)
+    if split is None:
+        raise SyntaxError(("Expected a `for` block" if NO_ANSI else "Expected a \033[1mfor\033[22m block"))
+    target_code, iterable_code = split.groups()
 
+    tree = ast.parse("for " + target_code + " in __chemql_for_iterable:\n    pass", mode="exec")
     node = tree.body[0]
 
     if not isinstance(node, ast.For):
         raise SyntaxError(("Expected a `for` block" if NO_ANSI else "Expected a \033[1mfor\033[22m block"))
 
-    iterable = eval(
-        compile(ast.Expression(node.iter), "<embedded-python>", "eval"),
-        python_globals
-    )
+    iterable = _evaluate_header_expression(iterable_code)
 
     if not hasattr(iterable, "__iter__"):
         iterable = (iterable,)
@@ -4891,24 +5626,12 @@ def execute_for_block(header, body):
 def execute_while_block(header, body):
     code = header[1:-1].strip()
 
-    tree = ast.parse(
-        code + ":\n    pass",
-        mode="exec"
-    )
-
-    node = tree.body[0]
-
-    if not isinstance(node, ast.While):
+    split = re.fullmatch(r"while\s+(.+)", code, re.DOTALL)
+    if split is None:
         raise SyntaxError(("Expected a `while` block" if NO_ANSI else "Expected a \033[1mwhile\033[22m block"))
+    condition_code = split.group(1)
 
-    while eval(
-        compile(
-            ast.Expression(node.test),
-            "<embedded-python>",
-            "eval"
-        ),
-        python_globals
-    ):
+    while _evaluate_header_expression(condition_code):
         try:
             process_lines(body)
 
@@ -5621,10 +6344,81 @@ def _execute_load_statement(statement):
     return True
 
 
+_INLINE_BLOCK_SINGLE_WORDS = {
+    "else", "risk", "fix", "cleanup", "endrisk", "endfor", "endwhile",
+    "endif", "endfunc", "endstruct", "endrecord", "endenum",
+    "endnamespace", "enddefine",
+}
+_INLINE_SHELL_OPENERS = {"```", "```bash", "```sh", "```cmd", "```terminal"}
+
+
+def _is_block_segment(segment):
+    """Return True if a `;`-separated segment is block structure (header or terminator)."""
+    s = segment.strip()
+    if not s:
+        return False
+    if re.match(r"^\[\s*(?:for|while|if|elif|else|endblock|endfor|endwhile|endif)\b", s, re.IGNORECASE):
+        return True
+    if re.match(r"^(?:for|while|if|elif)\s+\S", s, re.IGNORECASE):
+        return True
+    if s.casefold() in _INLINE_BLOCK_SINGLE_WORDS:
+        return True
+    if re.match(r"^(?:func|struct|record|enum|namespace|static|public|private)\s", s, re.IGNORECASE):
+        return True
+    if re.fullmatch(r"define\s+[A-Za-z_]\w*\s*\{\s*\}", s, re.IGNORECASE):
+        return True
+    return False
+
+
+def expand_inline_blocks(lines):
+    """Split `a; b; c` lines into separate lines when they contain block syntax.
+
+    This lets any block be written on one line, for example
+    `for i in range(10); i; endfor`. Lines inside [[[ ]]] and ``` blocks,
+    lines using /// comments, and plain `a; b` statements are left unchanged.
+    """
+    expanded = []
+    in_python = False
+    in_shell = False
+    for line in lines:
+        stripped = line.strip()
+        if in_python:
+            expanded.append(line)
+            if stripped == "]]]":
+                in_python = False
+            continue
+        if in_shell:
+            expanded.append(line)
+            if stripped == "```":
+                in_shell = False
+            continue
+        if stripped == "[[[":
+            in_python = True
+            expanded.append(line)
+            continue
+        if stripped in _INLINE_SHELL_OPENERS:
+            in_shell = True
+            expanded.append(line)
+            continue
+        if (";" not in line and "//" not in line) or "///" in line:
+            expanded.append(line)
+            continue
+        if re.fullmatch(r"define\s+[A-Za-z_]\w*\s+.+", stripped) and not stripped.endswith("{}"):
+            expanded.append(line)  # literal definition: the value may contain `;`
+            continue
+        code = remove_comments(line)
+        segments = [part.strip() for part in split_commands(code)]
+        if not any(_is_block_segment(part) for part in segments):
+            expanded.append(line)
+            continue
+        expanded.extend(part for part in segments if part)
+    return expanded
+
+
 def process_lines(lines):
     """Process ChemQL source, including multiline Python, terminal, and comments."""
     global _CURRENT_NAMESPACE, _CURRENT_VISIBILITY
-    lines = join_continuations(list(lines))
+    lines = expand_inline_blocks(join_continuations(list(lines)))
     # Natural headers (for/if/while) and typed terminators are accepted in v1.3.
     normalized_lines = []
     in_python_block = False
@@ -8609,6 +9403,76 @@ def _create_repl_history():
     return FileHistory(str(history_path))
 
 
+def multiline_input_needs_more(text):
+    """Return whether ChemQL input is waiting for a block terminator."""
+    if not text:
+        return False
+    source_lines = expand_inline_blocks(text.splitlines())
+    first = source_lines[0].strip()
+    last = source_lines[-1].strip()
+
+    if last.endswith("\\"):
+        return True
+
+    if first in {"[[[", "```", "```bash", "```sh", "```cmd", "```terminal"}:
+        closer = "]]]" if first == "[[[" else "```"
+        return not (len(source_lines) > 1 and last == closer)
+
+    if re.fullmatch(_FUNCTION_HEADER_PATTERN, first, re.IGNORECASE):
+        return last.casefold() != "endfunc"
+
+    if re.fullmatch(r"define\s+" + _DEFINITION_NAME + r"\s*\{\s*\}", first):
+        return last.casefold() != "enddefine"
+
+    if "///" in first:
+        return sum(line.count("///") for line in source_lines) < 2
+
+    stack = []
+    closers = {
+        "endrisk": "risk", "endstruct": "struct", "endrecord": "record",
+        "endenum": "enum", "endfunc": "func", "enddefine": "macro",
+        "endfor": "for", "endwhile": "while", "endif": "if",
+        "[endblock]": "bracket", "endnamespace": "namespace",
+    }
+    for source_line in source_lines:
+        stripped = source_line.strip()
+        folded = stripped.casefold()
+        if not stripped or stripped.startswith("//"):
+            continue
+
+        if re.fullmatch(r"(((public)|(private))\s+)?namespace\s+[A-Za-z_]\w*", stripped, re.IGNORECASE):
+            stack.append("namespace")
+        declaration_line = re.sub(r"^(?:public|private)\s+", "", stripped, flags=re.IGNORECASE)
+        if re.fullmatch(r"struct\s+[A-Za-z_]\w*(?:\s+from\s+(?:\[[^\]]+\]|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?", declaration_line, re.IGNORECASE):
+            stack.append("struct")
+        elif re.fullmatch(r"record\s+[A-Za-z_]\w*(?:\s+from\s+(?:\[[^\]]+\]|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?", declaration_line, re.IGNORECASE):
+            stack.append("record")
+        elif re.fullmatch(r"enum\s+[A-Za-z_]\w*", declaration_line, re.IGNORECASE):
+            stack.append("enum")
+        elif re.fullmatch(
+            r"(?:static\s+func|func\s+static|func)\s+"
+            + _FUNCTION_NAME
+            + r"(?:\{.*\})?",
+            declaration_line,
+            re.IGNORECASE,
+        ):
+            stack.append("func")
+        elif re.fullmatch(r"define\s+[A-Za-z_]\w*\s*\{\s*\}", stripped, re.IGNORECASE):
+            stack.append("macro")
+        elif folded == "risk":
+            stack.append("risk")
+        elif re.match(r"^(for|while|if)\s+.+$", stripped, re.IGNORECASE) and not stripped.startswith("["):
+            stack.append(folded.split(None, 1)[0])
+        elif is_python_block_header(stripped):
+            stack.append("bracket")
+        elif folded in closers:
+            expected = closers[folded]
+            if stack and stack[-1] == expected:
+                stack.pop()
+
+    return bool(stack)
+
+
 def run_interactive():
         global _IN_REPL
         _IN_REPL = True
@@ -8616,76 +9480,6 @@ def run_interactive():
         welcome = "Type help or ? for help"
         print(welcome if NO_ANSI else "\033[1m" + welcome + "\033[0m")
         bindings = KeyBindings()
-
-        def multiline_input_needs_more(text):
-            """Return True when Enter should add a newline instead of submitting."""
-            if not text:
-                return False
-            source_lines = text.splitlines()
-            first = source_lines[0].strip()
-            last = source_lines[-1].strip()
-
-            if last.endswith("\\"):
-                return True
-
-            if first in {"[[[", "```", "```bash", "```sh", "```cmd", "```terminal"}:
-                closer = "]]]" if first == "[[[" else "```"
-                return not (len(source_lines) > 1 and last == closer)
-
-            if re.fullmatch(_FUNCTION_HEADER_PATTERN, first, re.IGNORECASE):
-                return last.casefold() != "endfunc"
-
-            if re.fullmatch(r"define\s+" + _DEFINITION_NAME + r"\s*\{\s*\}", first):
-                return last.casefold() != "enddefine"
-
-            if "///" in first:
-                return sum(line.count("///") for line in source_lines) < 2
-
-            # Track every block that requires a closing keyword. Named declarations
-            # such as `struct Fruit` and `record Point` are headers too.
-            stack = []
-            closers = {
-                "endrisk": "risk", "endstruct": "struct", "endrecord": "record", "endenum": "enum",
-                "endfunc": "func", "enddefine": "macro", "endfor": "for",
-                "endwhile": "while", "endif": "if", "[endblock]": "bracket", "endnamespace": "namespace"
-            }
-            for source_line in source_lines:
-                stripped = source_line.strip()
-                folded = stripped.casefold()
-                if not stripped or stripped.startswith("//"):
-                    continue
-
-                if re.fullmatch(r"(((public)|(private))\s+)?namespace\s+[A-Za-z_]\w*", stripped, re.IGNORECASE):
-                    stack.append("namespace")
-                declaration_line = re.sub(r"^(?:public|private)\s+", "", stripped, flags=re.IGNORECASE)
-                if re.fullmatch(r"struct\s+[A-Za-z_]\w*(?:\s+from\s+(?:\[[^\]]+\]|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?", declaration_line, re.IGNORECASE):
-                    stack.append("struct")
-                elif re.fullmatch(r"record\s+[A-Za-z_]\w*(?:\s+from\s+(?:\[[^\]]+\]|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?", declaration_line, re.IGNORECASE):
-                    stack.append("record")
-                elif re.fullmatch(r"enum\s+[A-Za-z_]\w*", declaration_line, re.IGNORECASE):
-                    stack.append("enum")
-                elif re.fullmatch(
-                    r"(?:static\s+func|func\s+static|func)\s+"
-                    + _FUNCTION_NAME
-                    + r"(?:\{.*\})?",
-                    declaration_line,
-                    re.IGNORECASE,
-                ):
-                    stack.append("func")
-                elif re.fullmatch(r"define\s+[A-Za-z_]\w*\s*\{\s*\}", stripped, re.IGNORECASE):
-                    stack.append("macro")
-                elif folded == "risk":
-                    stack.append("risk")
-                elif re.match(r"^(for|while|if)\s+.+$", stripped, re.IGNORECASE) and not stripped.startswith("["):
-                    stack.append(folded.split(None, 1)[0])
-                elif is_python_block_header(stripped):
-                    stack.append("bracket")
-                elif folded in closers:
-                    expected = closers[folded]
-                    if stack and stack[-1] == expected:
-                        stack.pop()
-
-            return bool(stack)
 
         @bindings.add(Keys.Enter)
         def _handle_enter(event):
@@ -8763,6 +9557,8 @@ def run_interactive():
                 lines.extend(next_line.splitlines() or [next_line])
             if not lines:
                 continue
+            # Allow whole blocks on one line: `for i in range(3); i; endfor`.
+            lines = expand_inline_blocks(lines)
 
             # Collect function and macro declarations as complete REPL units.
             if lines and re.fullmatch(

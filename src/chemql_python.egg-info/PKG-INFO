@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: chemql-python
-Version: 1.7.0
+Version: 1.7.2
 Summary: A chemistry-focused query language and REPL
 Author-email: Mohammad Rakibul Islam <rakibulofficial1017@gmail.com>
 Requires-Python: >=3.12
@@ -11,7 +11,6 @@ Requires-Dist: rich>=13.7
 Requires-Dist: pandas>=2.0
 Requires-Dist: openpyxl>=3.1
 Requires-Dist: xlrd>=2.0
-Requires-Dist: pillow>=10.0
 Provides-Extra: test
 Requires-Dist: pytest>=8.0; extra == "test"
 Dynamic: license-file
@@ -24,7 +23,7 @@ ChemQL is a small language for querying, computing with, and simulating chemistr
 
 - **Distribution name:** `chemql-python`
 - **Import / CLI name:** `chemql`
-- **Language version:** `1.7.0` (per `chemql.__version__`)
+- **Language version:** `1.7.2` (per `chemql.__version__`)
 - **Editor version:** `codecql 0.1.2`
 - **GUI Editor version:** `CodecQLX 1.1.1`
 - **Python import / CLI name:** `chemql`
