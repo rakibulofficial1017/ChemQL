@@ -3,8 +3,8 @@
 ``points`` is a list of ``(x, y)`` pairs, or ``{name: [(x, y), ...]}`` for
 several series.  ``point_labels`` follows the same shape (list / dict of lists).
 """
-
 from __future__ import annotations
+from ..spreadsheet import Vector
 
 from .common import (
     MARKERS, ChartGUI, Grid, Legend, LegendEntry, assemble, check_bool,
@@ -67,8 +67,10 @@ class ScatterPlot:
                 names, series = [series_name], [[]]
         elif isinstance(points, list):
             names, series, multi = [series_name], [_check_points(points)], False
+        elif isinstance(points, (Vector, tuple)):
+            names, series, multi = [series_name], [_check_points(list(points))], False
         else:
-            raise TypeError("Points must be a list, a dict of lists, or None")
+            raise TypeError("Points must be a Vector, a list, a dict of lists, or None")
 
         if point_labels is None:
             labels = [[""] * len(s) for s in series]

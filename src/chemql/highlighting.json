@@ -277,6 +277,8 @@
                     "findmol",
                     "findre",
                     "balance",
+                    "algebra",
+                    "sym",
                     "react",
                     "conditions",
                     "add",
@@ -338,6 +340,8 @@
                     "findre",
                     "react",
                     "balance",
+                    "algebra",
+                    "sym",
                     "$first-word$"
                 ]
             },

@@ -42,6 +42,15 @@ import urllib.parse
 import urllib.request
 import urllib.error
 
+from . import algebra as _algebra
+from .formatter import format_source, lint_source
+from .safety import (
+    SANDBOX_BLOCKED_MODULES, SEVERITIES as _SCAN_SEVERITIES, sandbox_violations, scan_archive, scan_path,
+)
+from .quantity import (
+    Quantity, UnitError, quantity as _make_quantity, parse_quantity, rewrite_quantities,
+    known_units as _known_unit_symbols,
+)
 from .data_analysis import Spreadsheet, Vector
 from .data_analysis.visualization import (
     AreaChart,
@@ -548,6 +557,11 @@ BUILTIN_FUNCTIONS = {
     "read_json": (_builtin_read_json, 1, 2),
     "read_csv": (_builtin_read_csv, 1, 4),
     "file_exists": (_builtin_file_exists, 1, 1),
+    "quantity": (lambda value, unit=None: _make_quantity(value, unit), 1, 2),
+    "to": (lambda value, unit: _builtin_to(value, unit), 2, 2),
+    "magnitude": (lambda value, unit=None: _builtin_magnitude(value, unit), 1, 2),
+    "unit_of": (lambda value: _builtin_unit_of(value), 1, 1),
+    "dimension": (lambda value: _builtin_dimension(value), 1, 1),
     "element": (_builtin_element, 1, 2),
     "count_atoms": (_builtin_count_atoms, 2, 2),
     "molar_mass": (_builtin_molar_mass, 1, 1),
@@ -575,6 +589,17 @@ BUILTIN_FUNCTIONS = {
     "show_heat_map": (show_heat_map, 1, 4),
     "show_candlestick_chart": (show_candlestick_chart, 1, 3),
     "run_spreadsheet_gui": (run_spreadsheet_gui, 0, 2),
+    "sym_eval": (_algebra.sym_eval, 1, 2),
+    "sym_diff": (_algebra.sym_diff, 1, 3),
+    "sym_integrate": (_algebra.sym_integrate, 1, 4),
+    "sym_solve": (_algebra.sym_solve, 1, None),
+    "sym_factor": (_algebra.sym_factor, 1, 2),
+    "sym_table": (_algebra.sym_table, 4, 5),
+    "sym_let": (_algebra.sym_let, 2, 2),
+    "sym_define": (_algebra.sym_define, 2, 2),
+    "sym_set": (_algebra.sym_set, 2, 2),
+    "sym_vars": (_algebra.sym_vars, 0, 0),
+    "sym_reset": (_algebra.sym_reset, 0, 0),
     "help": (lambda *args: None, 0, 1),
 }
 
@@ -632,6 +657,22 @@ _BUILTIN_HELP = {
     "show_heat_map": ("Data Analysis", "show_heat_map{matrix, row_labels?, column_labels?, theme?}", "Open an interactive heat map window.", ['show_heat_map{[[1, 2], [3, 4]], ["N", "S"], ["Q1", "Q2"]}']),
     "show_candlestick_chart": ("Data Analysis", "show_candlestick_chart{ohlc, labels?, theme?}", "Open an interactive OHLC candlestick window.", ['show_candlestick_chart{[(10, 13, 9, 12)], ["Mon"]}']),
     "run_spreadsheet_gui": ("Data Analysis", "run_spreadsheet_gui{spreadsheet?, theme?}", "Open the spreadsheet visualization dashboard for a Spreadsheet or DataFrame.", ['run_spreadsheet_gui{sheet}']),
+    "quantity": ("Units", "quantity{value, unit?}", "Make a quantity from a number and a unit, or from text such as \"5 mol/L\". You can also write quantities directly: 5 mol, 25 °C, 1.5 atm.", ['quantity{5, "mol"}', 'quantity{"9.81 m/s^2"}']),
+    "to": ("Units", "to{quantity, unit}", "Convert a quantity to another unit of the same kind. Incompatible units raise an error.", ['to{1 atm, "kPa"}  # 101.325 kPa', 'to{25 °C, "K"}  # 298.15 K']),
+    "magnitude": ("Units", "magnitude{quantity, unit?}", "The plain number of a quantity, optionally after converting to a unit. Use it to pass a quantity to functions that expect numbers.", ['magnitude{2 mol/L, "mmol/L"}  # 2000']),
+    "unit_of": ("Units", "unit_of{quantity}", "The unit of a quantity as text.", ['unit_of{9.81 m/s^2}  # m/s^2']),
+    "dimension": ("Units", "dimension{quantity}", "The kind of quantity: length, mass, pressure, concentration, and so on.", ['dimension{1 atm}  # pressure']),
+    "sym_eval": ("Algebra", "sym_eval{expression, values?}", "Simplify a symbolic expression, or evaluate it when a dictionary of values is given. Expressions are text and may use LaTeX.", ['sym_eval{"(x^2 - 1)/(x - 1)"}  # x + 1', 'sym_eval{"x^2 + y", {"x": 3, "y": 1}}  # 10']),
+    "sym_diff": ("Algebra", "sym_diff{expression, variable?, order?}", "Symbolic derivative with respect to a variable (default x).", ['sym_diff{"x^3 + 2x", "x"}  # 3x^2 + 2', 'sym_diff{"x^4", "x", 2}  # 12x^2']),
+    "sym_integrate": ("Algebra", "sym_integrate{expression, variable?, lower?, upper?}", "Indefinite integral, or a definite integral when both bounds are given.", ['sym_integrate{"x^2", "x"}', 'sym_integrate{"x^2", "x", 0, 3}  # 9']),
+    "sym_solve": ("Algebra", "sym_solve{equation, ...}", "Solve one equation or a system of equations. Returns a dictionary of variable -> solutions.", ['sym_solve{"x^2 - 4 = 0"}', 'sym_solve{"x + y = 3", "x - y = 1"}']),
+    "sym_factor": ("Algebra", "sym_factor{expression, variable?}", "Factor a polynomial over the rationals.", ['sym_factor{"x^3 - x", "x"}  # x(x - 1)(x + 1)']),
+    "sym_table": ("Algebra", "sym_table{expression, variable, start, stop, step?}", "Table of values of an expression.", ['sym_table{"x^2", "x", 0, 3}']),
+    "sym_let": ("Algebra", "sym_let{name, expression}", "Bind a symbolic variable. Later symbolic expressions use it.", ['sym_let{"a", "2x + 1"}']),
+    "sym_define": ("Algebra", "sym_define{signature, body}", "Define a symbolic function.", ['sym_define{"f(x)", "x^2 + 1"}', 'sym_eval{"f(3)"}  # 10']),
+    "sym_set": ("Algebra", "sym_set{setting, value}", "Set the symbolic precision (15-5000 digits) or mode (default, standard, decimal).", ['sym_set{"precision", 30}', 'sym_set{"mode", "decimal"}']),
+    "sym_vars": ("Algebra", "sym_vars{}", "List symbolic variables, functions and matrices.", ['sym_vars{}']),
+    "sym_reset": ("Algebra", "sym_reset{}", "Forget every symbolic variable, function and matrix.", ['sym_reset{}']),
     "element": ("Chemistry", "element{symbol, field?}", "Look up a periodic-table element, optionally returning one field.", ['element{"Na", "atomic_mass"}']),
     "count_atoms": ("Chemistry", "count_atoms{formula, element_symbol}", "Count atoms of an element in a chemical formula.", ['count_atoms{"H2SO4", "O"}  # 4']),
     "molar_mass": ("Chemistry", "molar_mass{formula}", "Calculate the molar mass of a chemical formula.", ['molar_mass{"H2O"}']),
@@ -639,9 +680,52 @@ _BUILTIN_HELP = {
 }
 
 _HELP_TOPICS = {
+    "fn": ("Function Values — fn{params -> body}", [
+        "fn{x -> x * 2} creates a function value. Store it, pass it, or call it immediately.",
+        "fn{x -> x * 2}{5}                # 10  — immediate call",
+        "let double = fn{x -> x * 2}",
+        "double{5}                         # 10",
+        "fn{a, b -> a + b}{3, 4}           # 7  — multiple parameters",
+        "fn{a -> fn{b -> a + b}}{1}{2}     # 3  — curried: chain argument groups",
+        "fn{name -> \"Hello \"name}{\"Alice\"}  # Hello Alice  — string juxtaposition",
+        "\"Hi \"who                           # Hi Bob  — works with let variables too",
+        "fn{-> 42}{}                        # 42  — zero-argument function",
+        "Using an unknown name as a lambda header shows a suggestion: greet{x -> ...} hints `fn{x -> ...}`.",
+        "Higher-order: fp::map{fn{x -> x*x}, [1,2,3]} | fp::filter{fn{x -> x>2}, ...}",
+        "Compose: let f = fp::compose{fn{x -> x+1}, fn{x -> x*2}} then f{3}  # 7",
+        "With algebra: let slope = fn{f -> sym_diff{f, \"x\"}} then slope{\"x^3\"}  # 3x^2",
+    ]),
+    "lambdas": ("Function Values — fn{params -> body}", [
+        "Alias for `fn`. See help{fn} for full documentation.",
+    ]),
+    "functional_programming": ("Functional Programming", [
+        "Load the fp package: load fp",
+        "fp::map, fp::filter, fp::reject, fp::reduce, fp::scan, fp::flat_map",
+        "fp::zip_with, fp::zip_into, fp::apply_map",
+        "fp::group_by, fp::count_by, fp::partition, fp::find, fp::find_index",
+        "fp::sort_by, fp::min_by, fp::max_by",
+        "fp::all, fp::any, fp::none, fp::take_while, fp::drop_while",
+        "fp::iterate, fp::pipe, fp::compose, fp::memoize",
+        "fp::flip, fp::constantly, fp::identity, fp::apply, fp::juxt, fp::each",
+        "See help{fp} for details on every function.",
+        "Related packages: iter (iteration), predicates (filter builders), pipeline (named steps).",
+    ]),
     "syntax": ("ChemQL Syntax", ["Function calls use braces: `name{arg1, arg2}`.", "Quote text containing spaces: `upper{\"hello world\"}`.", "Separate arguments with commas, not spaces.", "Python statements/expressions can be embedded in `[ ... ]`.", "Multiline Python uses `[[[ ... ]]]`; embedded queries use `{{ ... }}`.", "Enums use `enum Name [from Base]`, member declarations, and `endenum`; omitted values are generated automatically.", "Structs and records may use `from Base`; structs inherit from structs, records, or Python classes, while records inherit only from records.", "Definitions are defined like `define MAX 9` and used like `@MAX * 2`, which returns 18", "Macros are defined like define Macro{} with the body text under it and ended by `enddefine` and called like @Macro{}"]),
     "errors": ("ChemQL Error Signals", ["SyntaxError — the input could not be parsed as valid syntax.", "TooFewArguments — a function received fewer arguments than required.", "TooManyArguments — a function received more arguments than allowed.", "InvalidArgumentType — an argument has an unsupported type.", "InvalidArgumentValue — an argument's value is invalid.", "FileReadError — reading a file failed.", "FileWriteError — writing a file failed.", "NameError — a name or function is unknown.", "PermissionError — a private namespace function was called externally."]),
     "files": ("File Functions", ["read_text{path, encoding?}", "read_lines{path, encoding?}", "read_csv{path, delimiter?, encoding?, header?}", "read_json{path, encoding?}", "write_text{path, content, encoding?}", "write_csv{path, rows, delimiter?, encoding?}", "write_json{path, value, encoding?, indent?}", "file_exists{path}", "list_files{directory?, pattern?}"]),
+    "algebra": ("Symbolic Algebra", [
+        "Command: `algebra <maths>` (alias `sym`). The text after it is read as maths, not as ChemQL.",
+        "algebra let a = 3 | algebra f(x) = x^2 + a | algebra f(2)",
+        "algebra diff x: x^3 + 2x | algebra diff x 2: x^4 | algebra integrate x from 0 to 3: x^2",
+        "algebra solve x^2 - 4 = 0 | algebra solve x + y = 3; x - y = 1 | algebra factor x: x^3 - x",
+        "algebra eval x=2, y=3: x*y | algebra table x=0..5 step 1: x^2 | algebra plot x from -5 to 5: sin(x)",
+        "algebra let A = \\begin{matrix}1 & 2 \\\\ 3 & 4\\end{matrix} | algebra det(A) | algebra inv(A)",
+        "algebra set precision 50 | algebra set mode standard | algebra vars | algebra reset | algebra help",
+        "Functions: sym_eval, sym_diff, sym_integrate, sym_solve, sym_factor, sym_table, sym_let, sym_define, sym_set, sym_vars, sym_reset.",
+        "Example: sym_diff{\"x^3 + 2x\", \"x\"}  # 3x^2 + 2",
+        "Example: let slope = fn{f -> sym_diff{f, \"x\"}}  then  slope{\"x^2\"}  # 2x",
+        "Symbolic variables are separate from ChemQL `let` variables. Use `${...}` in a string to pass a ChemQL value in: \"x^2 + ${n}\".",
+    ]),
     "chemistry": ("Chemistry Functions", ["molar_mass{formula}", "count_atoms{formula, element_symbol}", "empirical_formula{formula}", "element{symbol, field?}"]),
     "data_analysis": ("Data Analysis Tools", [
         "draw_bar_chart{values, labels?}",
@@ -771,6 +855,28 @@ _STDLIB_HELP = {
             "Example: constants::AVOGADRO  # 6.02214076e+23",
         ],
     ),
+    "quantities": (
+        "Constants and calculations that use quantities with units (5 mol, 25 °C, 1 atm).",
+        [
+            "R, R_ATM, N_A, K_B, H_PLANCK, C_LIGHT, ... — 12 constants.",
+            "ideal_gas_pressure{moles, temperature, volume} — Pressure of an ideal gas from n, T and V (result in kPa).",
+            "ideal_gas_volume{moles, temperature, pressure} — Volume of an ideal gas from n, T and P (result in L).",
+            "ideal_gas_moles{pressure, volume, temperature} — Amount of an ideal gas from P, V and T (result in mol).",
+            "ideal_gas_temperature{pressure, volume, moles} — Temperature of an ideal gas from P, V and n (result in K).",
+            "molarity{moles, volume} — Concentration in mol/L.",
+            "moles_from_mass{mass, molar_mass} — Amount in mol from a mass and a molar mass (for example 18.015 g/mol).",
+            "mass_from_moles{moles, molar_mass} — Mass in g from an amount and a molar mass (for example 18.015 g/mol).",
+            "dilution_volume{stock_concentration, target_concentration, target_volume} — Stock volume needed for a dilution (C1 V1 = C2 V2), in mL.",
+            "density{mass, volume} — Density in g/mL.",
+            "heat_energy{mass, specific_heat, temperature_change} — Heat q = m c dT in J; the temperature change may be in K, °C or °F (as a difference).",
+            "photon_energy{wavelength} — Energy of a photon from its wavelength (result in J).",
+            "photon_wavelength{energy} — Wavelength of a photon from its energy (result in nm).",
+            "kinetic_energy{mass, speed} — Kinetic energy 1/2 m v^2 in J.",
+            "half_life_remaining{initial, half_life, elapsed} — Amount left after some time (half_life and elapsed need time units).",
+            "reaction_rate{concentration_change, time_change} — Average rate of change in mol/(L*s).",
+            "Example: quantities::ideal_gas_pressure{1 mol, 273.15 K, 22.414 L}  # about 101.3 kPa",
+        ],
+    ),
     "units": (
         "Unit conversion between common scientific units.",
         [
@@ -837,6 +943,164 @@ _STDLIB_HELP = {
             "balance_equation{equation} — Balance a chemical equation, e.g. H2 + O2 -> H2O gives 2 H2 + O2 -> 2 H2O.",
             "is_balanced{equation} — True if the atoms on both sides of an equation (with coefficients) match.",
             "Example: chem::formula::balance_equation{\"H2 + O2 -> H2O\"}  # 2 H2 + O2 -> 2 H2O",
+        ],
+    ),
+    "chem::thermo": (
+        "Thermochemistry from equations: standard enthalpies, entropies and Gibbs energies (298.15 K), Hess's law, bond energies.",
+        [
+            "species_list{} — Every species with data, written with its state, e.g. H2O(l).",
+            "species{name} — Enthalpy of formation (kJ/mol), entropy (J/(mol K)) and Gibbs energy of formation (kJ/mol) for a species.",
+            "reaction_enthalpy{equation} — Standard reaction enthalpy in kJ from formation enthalpies.",
+            "reaction_entropy{equation} — Standard reaction entropy in J/K.",
+            "reaction_gibbs_formation{equation} — Standard Gibbs energy of reaction in kJ, summed from formation values (298.15 K).",
+            "reaction_gibbs{equation, temperature_k?} — Gibbs energy in kJ at a temperature, from dG = dH - T dS (dH and dS taken as constant).",
+            "equilibrium_constant{equation, temperature_k?} — Equilibrium constant K = exp(-dG / (R T)) for an equation at a temperature.",
+            "crossover_temperature{equation} — Temperature (K) at which dG changes sign, dH / dS; None if it never does.",
+            "is_spontaneous{equation, temperature_k?} — True if dG is negative at the temperature.",
+            "hess_law{steps} — Add up step enthalpies: each step is [enthalpy, multiplier] (use -1 to reverse a step).",
+            "bond_energy{bond} — Average bond enthalpy in kJ/mol for a bond such as C-H, C=O, N#N.",
+            "enthalpy_from_bonds{bonds_broken, bonds_formed} — Reaction enthalpy (kJ) = bonds broken - bonds formed; each list holds bonds like \"C-H\" or [count, \"C-H\"].",
+            "known_bonds{} — Bonds with energy data.",
+            "coffee_cup_enthalpy{total_mass_g, temperature_change_k, moles, specific_heat?} — Enthalpy change per mole (kJ/mol) from a coffee-cup calorimeter: -m c dT / n.",
+            "bomb_calorimeter_enthalpy{heat_capacity_kj_per_k, temperature_change_k, moles} — Energy released per mole (kJ/mol, negative for combustion): -C dT / n.",
+            "enthalpy_at_temperature{delta_h_kj, delta_cp_j_per_k, t_reference, t_target} — Kirchhoff's law with a constant heat-capacity change: dH(T) = dH + dCp (T - Tref).",
+            "clausius_clapeyron{pressure_1, temperature_1, enthalpy_vaporization_kj, temperature_2} — Vapour pressure at temperature_2 given one known point and the enthalpy of vaporisation (kJ/mol).",
+            "boiling_point_at{pressure_target, boiling_point_1, pressure_1, enthalpy_vaporization_kj} — Boiling point (K) at another pressure, from the Clausius-Clapeyron equation.",
+            "van_t_hoff{k_1, temperature_1, enthalpy_kj, temperature_2} — Equilibrium constant at temperature_2 from K at temperature_1 and the reaction enthalpy (kJ).",
+            "entropy_of_phase_change{enthalpy_kj, temperature_k} — Entropy change J/(mol K) = dH / T for a phase change at its transition temperature.",
+            "carnot_efficiency{t_hot, t_cold} — Maximum efficiency of a heat engine between two temperatures (kelvin).",
+            "Example: chem::thermo::reaction_enthalpy{\"CH4(g) + 2 O2(g) -> CO2(g) + 2 H2O(l)\"}  # about -890 kJ",
+        ],
+    ),
+    "chem::equilibrium": (
+        "Chemical equilibrium and acid-base chemistry: ICE tables, solubility, buffers, titration curves, polyprotic acids.",
+        [
+            "reaction_quotient{products, reactants} — Q from [concentration, coefficient] pairs: product of products^coeff over reactants^coeff.",
+            "kp_from_kc{kc, delta_n, temperature_k} — Kp = Kc (R T)^dn, with R in L atm/(mol K).",
+            "kc_from_kp{kp, delta_n, temperature_k} — Kc = Kp (R T)^-dn, with R in L atm/(mol K).",
+            "ice_equilibrium{reactants, products, k} — Solve an ICE table: reactants and products are [initial, coefficient] lists; returns extent x and the equilibrium values.",
+            "molar_solubility{ksp, cation_count?, anion_count?} — Molar solubility s of a salt with Ksp = (a s)^a (b s)^b.",
+            "ksp_from_solubility{solubility, cation_count?, anion_count?} — Ksp from molar solubility s: (a s)^a (b s)^b.",
+            "solubility_common_ion{ksp, common_concentration, cation_count?, anion_count?, common_is_cation?} — Molar solubility when the solution already contains the salt's cation (or anion).",
+            "precipitates{ksp, cation_concentration, anion_concentration, cation_count?, anion_count?} — True if the ion product exceeds Ksp, so a precipitate forms.",
+            "pka_from_ka{ka} — pKa = -log10(Ka).",
+            "ka_from_pka{pka} — Ka = 10^-pKa.",
+            "speciation_fractions{ph, kas} — Fractions of a polyprotic acid in each form (fully protonated first) at a pH.",
+            "ph_polyprotic{concentration, kas} — Exact pH of a solution of a (poly)protic acid from the charge balance.",
+            "ph_salt_of_weak_acid{concentration, ka} — pH of a solution of the sodium salt of a weak acid (conjugate base hydrolysis).",
+            "buffer_ph{pka, acid_moles, base_moles, strong_acid_moles?, strong_base_moles?} — pH of a buffer after adding strong acid or base (all amounts in moles; volume cancels).",
+            "buffer_capacity{acid_concentration, base_concentration} — Buffer capacity (mol/L per pH unit) = 2.303 C Ka [H+] / (Ka + [H+])^2 at the buffer's own pH.",
+            "ph_strong_mixture{acid_moles, base_moles, total_volume_l} — Exact pH after mixing a strong acid and a strong base (moles) into a total volume (L).",
+            "titration_strong{acid_concentration, acid_volume_ml, base_concentration, base_volumes_ml} — Strong acid titrated with strong base: [volume added (mL), pH] for each volume.",
+            "titration_weak_acid{acid_concentration, acid_volume_ml, ka, base_concentration, base_volumes_ml} — Weak acid titrated with strong base: [volume added (mL), pH] for each volume (exact charge balance).",
+            "equivalence_volume{analyte_concentration, analyte_volume_ml, titrant_concentration, ratio?} — Titrant volume (mL) needed to reach equivalence; ratio is moles of titrant per mole of analyte.",
+            "ionic_strength{concentrations, charges} — Ionic strength 1/2 sum(c z^2).",
+            "activity_coefficient{charge, strength} — Activity coefficient from the Davies equation (good up to about 0.5 M); strength is the ionic strength.",
+            "Example: chem::equilibrium::ice_equilibrium{[[1.0, 1]], [[0, 2]], 0.0046}  # N2O4 <-> 2 NO2",
+        ],
+    ),
+    "chem::redox": (
+        "Redox chemistry: balance ionic equations, oxidation numbers, standard potentials, cell voltage, electrolysis.",
+        [
+            "parse_species{token} — Return (element counts, charge) for a species such as Fe^3+, MnO4^-, Ca(OH)2 or e^-.",
+            "solve{left, right, extras} — Find integer coefficients (left, right, extras) satisfying every element and the charge.",
+            "balance_ionic{equation} — Balance an equation with ions: every element and the charge must match, e.g. MnO4^- + Fe^2+ + H^+ -> Mn^2+ + Fe^3+ + H2O.",
+            "balance_redox{equation, medium?} — Balance a redox equation, adding H2O and H^+ (acidic) or H2O and OH^- (basic) as needed.",
+            "oxidation_numbers{species} — Oxidation number of each element in a species, e.g. MnO4^- gives {Mn: 7, O: -2}.",
+            "standard_potential{couple} — Standard reduction potential (V) of an Ox/Red couple such as Cu^2+/Cu or Ag+/Ag.",
+            "list_couples{} — Couples with data, from strongest oxidising agent to strongest reducing agent.",
+            "cell_potential{cathode, anode} — Standard cell potential E(cell) = E(cathode) - E(anode); give couples such as Cu^2+/Cu or numbers in volts.",
+            "is_spontaneous_cell{cathode, anode} — True if the galvanic cell has a positive standard potential.",
+            "cell_delta_g{electrons, e_cell} — Gibbs energy change in kJ/mol: -n F E.",
+            "cell_equilibrium_constant{electrons, e_cell, temperature_k?} — Equilibrium constant K = exp(n F E / R T).",
+            "cell_potential_from_k{electrons, k, temperature_k?} — Standard potential from an equilibrium constant: E = R T ln K / (n F).",
+            "moles_of_electrons{current_amps, time_s} — Moles of electrons passed by a current over a time.",
+            "electrolysis_mass{current_amps, time_s, molar_mass, electrons} — Mass (g) deposited or consumed: I t M / (n F).",
+            "electrolysis_time{mass_g, current_amps, molar_mass, electrons} — Time (s) needed to deposit a mass at a given current.",
+            "Example: chem::redox::balance_ionic{\"MnO4^- + Fe^2+ + H^+ -> Mn^2+ + Fe^3+ + H2O\"}",
+        ],
+    ),
+    "chem::isotopes": (
+        "Isotope masses and mass-spectrometry patterns computed from a molecular formula.",
+        [
+            "monoisotopic_mass{formula} — Mass using the most abundant isotope of every element.",
+            "average_mass{formula} — Mass using the natural isotope mixture of every element.",
+            "isotope_pattern{formula, minimum_percent?} — Peaks [mass, relative intensity %] from the isotope distribution, base peak = 100.",
+            "nominal_pattern{formula, minimum_percent?} — Low-resolution pattern [integer mass, relative intensity %], base peak = 100.",
+            "m_plus_n{formula, n?} — Intensity of the M+n peak relative to the monoisotopic (M) peak, as a percentage.",
+            "isotope_table{symbol} — Isotopes of an element as [mass, abundance %].",
+            "supported_elements{} — Elements that have isotope data.",
+            "Example: chem::isotopes::nominal_pattern{\"Br2\"}  # [[158, 51.4], [160, 100.0], [162, 48.6]]",
+        ],
+    ),
+    "chem::electrons": (
+        "Electron configurations, orbital diagrams, valence electrons, unpaired electrons, and periodic position.",
+        [
+            "fill{electrons, atomic_number?} — Occupancy of each subshell (n, l) for a number of electrons.",
+            "electron_configuration{element, charge?} — Full configuration in order of shell, e.g. Fe gives 1s2 2s2 2p6 3s2 3p6 3d6 4s2; charge is the ion charge.",
+            "noble_gas_configuration{element, charge?} — Shorthand configuration, e.g. [Ar] 3d6 4s2.",
+            "unpaired_electrons{element, charge?} — Number of unpaired electrons (Hund's rule within each subshell).",
+            "is_paramagnetic{element, charge?} — True if the atom or ion has unpaired electrons.",
+            "group_number{z} — Group 1-18 by atomic number; None for the f-block (La-Lu, Ac-Lr).",
+            "block{element} — s, p, d or f block of an element.",
+            "period{element} — Period (row) of an element.",
+            "group{element} — Group number 1-18 (None for the lanthanides and actinides).",
+            "period_group_block{element} — Period, group and block of an element as a dictionary.",
+            "valence_electrons{element} — Valence electrons: outer s and p electrons for main-group elements, the group number for transition metals.",
+            "orbital_diagram{element, charge?} — Text orbital-box diagram, one line per subshell, e.g. 2p: [↑↓][↑ ][↑ ].",
+            "shell_capacity{n} — Maximum electrons in shell n (2 n^2).",
+            "subshell_capacity{l} — Maximum electrons in a subshell with angular momentum l (0 = s, 1 = p, 2 = d, 3 = f).",
+            "quantum_numbers{n, l} — Allowed (m_l, m_s) combinations for a subshell, as [m_l, spin] pairs.",
+            "Example: chem::electrons::electron_configuration{\"Fe\"}  # 1s2 2s2 2p6 3s2 3p6 3d6 4s2",
+        ],
+    ),
+    "chem::lab": (
+        "Lab calculations: dilutions, uncertainty propagation, calibration curves, Beer-Lambert, concentration conversions.",
+        [
+            "dilution_plan{stock_concentration, target_concentration, final_volume} — Volumes of stock and diluent for a dilution (same volume unit in and out).",
+            "serial_dilution{stock_concentration, dilution_factor, steps} — Concentration after each step of a serial dilution.",
+            "serial_dilution_volumes{dilution_factor, final_volume} — Volume to transfer and diluent to add at each step of a serial dilution.",
+            "propagate_sum{items} — Sum or difference of [value, uncertainty] pairs: returns [result, uncertainty] (add the values, signs allowed).",
+            "propagate_product{items} — Product or quotient of [value, uncertainty, exponent] triples (exponent defaults to 1; use -1 to divide).",
+            "propagate_power{value, uncertainty, exponent} — Uncertainty of value ** exponent: returns [result, uncertainty].",
+            "propagate_log10{value, uncertainty} — Uncertainty of log10(value): returns [result, uncertainty].",
+            "propagate{expression, variables, uncertainties} — General error propagation: value and uncertainty of an expression from variable values and uncertainties.",
+            "calibration_curve{concentrations, responses} — Least-squares calibration line: slope, intercept, r_squared, their standard errors, and the residual standard deviation.",
+            "concentration_from_response{response, slope, intercept?} — Concentration read from a calibration line.",
+            "concentration_uncertainty{response, concentrations, responses, replicates?} — Unknown concentration and its standard uncertainty from a calibration set: returns [x0, s_x0].",
+            "detection_limit{concentrations, responses} — Limit of detection 3.3 s / slope from a calibration set.",
+            "quantitation_limit{concentrations, responses} — Limit of quantitation 10 s / slope from a calibration set.",
+            "standard_addition{added_concentrations, signals} — Standard-addition method: unknown concentration is the x-intercept magnitude of signal vs added concentration.",
+            "absorbance_from_transmittance{transmittance} — A = -log10(T), with T as a fraction between 0 and 1.",
+            "transmittance_from_absorbance{absorbance} — T = 10^-A as a fraction.",
+            "beer_lambert_absorbance{epsilon, path_length_cm, concentration} — A = epsilon l c, with epsilon in L/(mol cm) and c in mol/L.",
+            "beer_lambert_concentration{absorbance, epsilon, path_length_cm} — c = A / (epsilon l) in mol/L.",
+            "titration_concentration{titrant_volume_ml, titrant_concentration, analyte_volume_ml, ratio?} — Analyte concentration from a titration; ratio is moles of analyte per mole of titrant.",
+            "molarity_from_percent{percent_w_w, density_g_ml, molar_mass} — Molarity of a stock solution from % w/w, density (g/mL) and molar mass (g/mol).",
+            "percent_from_molarity{molarity, density_g_ml, molar_mass} — % w/w of a solution from molarity, density (g/mL) and molar mass (g/mol).",
+            "ppm_to_molarity{ppm, molar_mass} — mg/L (ppm in water) to mol/L.",
+            "molarity_to_ppm{molarity, molar_mass} — mol/L to mg/L (ppm in water).",
+            "molality{moles_solute, solvent_mass_kg} — mol of solute per kg of solvent.",
+            "mole_fractions{moles} — Mole fraction of each component from a list of amounts.",
+            "percent_recovery{measured, expected} — Recovery = measured / expected * 100.",
+            "relative_standard_deviation{values} — RSD (coefficient of variation) in percent, using the sample standard deviation.",
+            "Example: chem::lab::dilution_plan{12.0, 0.1, 250}  # mL of stock and diluent for 250 mL of 0.1 M",
+        ],
+    ),
+    "chem::compounds": (
+        "A small offline database of common compounds: look up names, formulas and CAS numbers.",
+        [
+            "lookup_all{query} — Every compound whose name, alias, formula or CAS number equals the query (ignoring case).",
+            "lookup{query} — The compound matching a name, alias, formula or CAS number, or None.",
+            "search{fragment} — Compounds whose name or alias contains the text.",
+            "formula_of{name} — Molecular formula for a compound name, or None.",
+            "names_of{formula} — Names of all compounds with a formula (isomers share one).",
+            "cas_of{name} — CAS Registry Number for a compound name, or None.",
+            "name_from_cas{cas} — Compound name for a CAS Registry Number, or None.",
+            "is_known{query} — True if the query matches a compound in the database.",
+            "compound_count{} — How many compounds the database holds.",
+            "all_names{} — Every compound name, alphabetically.",
+            "Example: chem::compounds::lookup{\"aspirin\"}  # {\"name\": \"Aspirin\", \"formula\": \"C9H8O4\", \"cas\": \"50-78-2\", ...}",
         ],
     ),
     "math::numbers": (
@@ -942,7 +1206,6 @@ _STDLIB_HELP = {
     "math::calculus": (
         "Numeric calculus on expressions written as text such as \"x**2 + 1\", and polynomial helpers.",
         [
-            "compile{expression} — Turn text such as 'x**2 + sin(x)' into a safe one-variable function.",
             "evaluate{expression, x} — Evaluate an expression in x at a value.",
             "table{expression, start, stop, count} — [x, f(x)] pairs at `count` evenly spaced points.",
             "derivative_at{expression, x, step?} — Numeric derivative at a point (five-point formula).",
@@ -978,6 +1241,268 @@ _STDLIB_HELP = {
             "chi_square_test{observed, expected} — Chi-square goodness-of-fit test: statistic, df, p_value.",
             "sample_size_mean{sd, margin, confidence?} — Sample size needed to estimate a mean within a margin of error.",
             "Example: math::inference::confidence_interval{[9.8, 10.1, 10.0, 9.9, 10.2]}",
+        ],
+    ),
+    "optimize": (
+        "Curve fitting and optimisation: polynomial and exponential fits, nonlinear model fitting, Nelder-Mead, interpolation.",
+        [
+            "polyfit{xs, ys, degree} — Least-squares polynomial: coefficients (highest power first) and r_squared.",
+            "linear_fit{xs, ys} — Straight line y = slope x + intercept with r_squared.",
+            "exp_fit{xs, ys} — Fit y = a exp(b x) by linearising with a logarithm (all y must be positive).",
+            "power_fit{xs, ys} — Fit y = a x^b by linearising with logarithms (all x and y must be positive).",
+            "log_fit{xs, ys} — Fit y = a + b ln(x) (all x must be positive).",
+            "nelder_mead{expression, start, tolerance?, max_iterations?} — Minimise an expression of named variables, e.g. (1-x)^2 + 100*(y-x^2)^2 starting from {\"x\": -1, \"y\": 1}.",
+            "fit_model{expression, start, xs, ys, max_iterations?} — Fit a model in x with named parameters to data, e.g. \"a*exp(-k*x)\" with start {\"a\": 1, \"k\": 0.1}; returns parameters and r_squared.",
+            "gradient_descent{expression, start, learning_rate?, steps?} — Minimise an expression of named variables by following the numeric gradient downhill.",
+            "interpolate{xs, ys, x} — Linear interpolation at x (xs must be increasing; x must lie within their range).",
+            "lagrange{xs, ys, x} — Polynomial through all the points, evaluated at x.",
+            "Example: optimize::fit_model{\"a * exp(-k * x)\", {\"a\": 1, \"k\": 0.1}, xs, ys}  # fit first-order decay",
+        ],
+    ),
+    "spectra": (
+        "Signal and spectrum processing: FFT, smoothing, peak finding, integration, baselines.",
+        [
+            "fft{values} — Discrete Fourier transform as a list of complex numbers.",
+            "ifft{spectrum} — Inverse Fourier transform (complex results; real part is the signal for real series).",
+            "fft_magnitudes{values} — Amplitude at each frequency bin up to the Nyquist frequency (scaled so a sine of amplitude A gives A).",
+            "frequencies{count, sample_rate} — Frequencies (Hz) of the bins returned by fft_magnitudes for `count` samples.",
+            "dominant_frequency{values, sample_rate} — The frequency (Hz) with the largest amplitude, ignoring the constant (0 Hz) component.",
+            "power_spectrum{values} — Squared amplitude at each frequency bin.",
+            "smooth_moving{values, window} — Centered moving average; windows shrink at the edges so the output has the same length.",
+            "smooth_savgol{values, window, order} — Savitzky-Golay smoothing: fit a polynomial in a sliding window (edges use polynomial fits of the end windows).",
+            "find_peaks{values, min_height?, min_distance?} — Indices of local maxima, optionally above a height and at least min_distance apart (taller peaks win).",
+            "trapezoid{xs, ys} — Area under a curve by the trapezoid rule.",
+            "cumulative_trapezoid{xs, ys} — Running area under a curve (starts at 0).",
+            "derivative{xs, ys} — Slope at each point (second-order accurate inside, even on uneven spacing; one-sided at the ends).",
+            "baseline_linear{xs, ys} — Subtract the straight line between the first and last points.",
+            "resample{values, count} — Linearly resample a list of values to a new length.",
+            "normalize_peak{values} — Scale so the largest value is 1.",
+            "peak_width{xs, ys, peak_index} — Full width at half maximum of a peak (linear interpolation at the half-height crossings).",
+            "peak_area{xs, ys, peak_index, half_width_points} — Area of a peak, integrating +/- half_width_points either side of its maximum.",
+            "Example: spectra::find_peaks{[0, 2, 1, 3, 0]}  # [1, 3]",
+        ],
+    ),
+    "ml": (
+        "Small machine-learning toolkit in plain Python: k-means, k-NN, linear and logistic regression, PCA, metrics.",
+        [
+            "standardize_columns{X} — Rescale every column to mean 0 and standard deviation 1: returns the new rows, the means and the standard deviations.",
+            "train_test_split{X, y, test_fraction?, seed?} — Shuffle and split rows and labels into training and test sets.",
+            "linear_regression_multi{X, y, ridge?} — Ordinary least squares with an intercept: coefficients (one per column), intercept and r_squared.",
+            "linear_predict{coefficients, intercept, X} — Predictions of a fitted linear model for every row of X.",
+            "kmeans{points, k, seed?, iterations?} — k-means clustering with k-means++ starting points: returns centroids, labels, inertia and the iterations used.",
+            "knn_classify{train_points, train_labels, query, k?} — Predict the label of a point from its k nearest training points (majority vote).",
+            "knn_regress{train_points, train_values, query, k?} — Predict a number as the mean of the k nearest training values.",
+            "logistic_fit{X, y, rate?, iterations?, l2?} — Binary logistic regression by gradient descent (y holds 0 or 1; standardise columns first for best results).",
+            "logistic_probability{weights, bias, X} — Probability of class 1 for every row of X.",
+            "logistic_predict{weights, bias, X, threshold?} — Predicted class (0 or 1) for every row of X.",
+            "pca{X, components?} — Principal component analysis: components (loadings), explained variance and ratio, column means, and projected rows.",
+            "confusion_matrix{actual, predicted} — Counts of each (actual, predicted) pair: the sorted labels and a matrix with actual classes as rows.",
+            "accuracy{actual, predicted} — Fraction of predictions that match.",
+            "precision_recall_f1{actual, predicted, positive_label?} — Precision, recall and F1 for one class.",
+            "r2_score{actual, predicted} — Coefficient of determination.",
+            "mean_squared_error{actual, predicted} — Average squared difference.",
+            "mean_absolute_error{actual, predicted} — Average absolute difference.",
+            "Example: ml::kmeans{points, 3, 42}  # cluster 2-D points into 3 groups",
+        ],
+    ),
+    "fp": (
+        "Functional programming: map, filter, reduce, compose, pipe, memoize, and more. Requires fn{...}.",
+        [
+            "map{f, values} — Apply f to every item: fp::map{fn{x -> x*2}, [1,2,3]}  # [2, 4, 6]",
+            "filter{f, values} — Keep items where f is true: fp::filter{fn{x -> x>2}, [1,2,3,4]}  # [3, 4]",
+            "reject{f, values} — Drop items where f is true (inverse of filter).",
+            "reduce{f, values, initial?} — Fold items left to right: fp::reduce{fn{a,b -> a+b}, [1,2,3,4]}  # 10",
+            "scan{f, values, initial?} — Like reduce but returns every running accumulator.",
+            "flat_map{f, values} — Apply f (which returns a list) to every item and flatten one level.",
+            "zip_with{f, left, right} — Combine two lists element-by-element with f.",
+            "zip_into{f, lists} — Transpose a list-of-lists and apply f(*row) to each row.",
+            "apply_map{f, rows} — Call f(*row) for every sub-list in rows.",
+            "group_by{f, values} — Dict from str(f(item)) to the list of items that gave it.",
+            "count_by{f, values} — Dict from str(f(item)) to how many items gave it.",
+            "find{f, values, default?} — First item where f is true, or default.",
+            "find_index{f, values} — Index of the first item where f is true, or -1.",
+            "partition{f, values} — [matching, not_matching] split into two lists.",
+            "sort_by{f, values, descending?} — Sort by the result of f.",
+            "min_by{f, values} — Item with the smallest f result.",
+            "max_by{f, values} — Item with the largest f result.",
+            "all{f, values} — True when f is true for every item.",
+            "any{f, values} — True when f is true for at least one item.",
+            "none{f, values} — True when f is true for no item.",
+            "take_while{f, values} — Items from the start while f stays true.",
+            "drop_while{f, values} — Items after the leading run where f is true.",
+            "iterate{f, seed, count} — [seed, f(seed), f(f(seed)), ...] for count steps.",
+            "pipe{value, functions} — Send value through each function in turn.",
+            "compose{f, g} — One function that applies g then f.",
+            "memoize{f} — A cached version of f (one-argument functions).",
+            "flip{f} — A version of f with its first two arguments swapped.",
+            "constantly{value} — A function that always returns value, ignoring its arguments.",
+            "identity{value} — Returns value unchanged.",
+            "apply{f, args} — Call f(*args): fp::apply{fn{a,b -> a+b}, [3,4]}  # 7",
+            "juxt{functions, value} — Apply every function in the list to value and collect the results.",
+            "each{f, values} — Call f on every item for side effects; returns None.",
+            "Example: fp::pipe{3, [fn{x -> x+1}, fn{x -> x*2}]}  # 8",
+            "Example: let slope = fp::compose{fn{y -> y}, fn{expr -> sym_diff{expr, \"x\"}}}",
+        ],
+    ),
+    "iter": (
+        "Lazy-style iteration: generate sequences, reshape lists, run-length coding, and more. Requires fn{...}.",
+        [
+            "generate{f, seed, count} — [seed, f(seed), f(f(seed)), ...] collecting count values.",
+            "generate_while{f, seed, predicate} — Like generate but stops when predicate(value) is false.",
+            "unfold{f, seed, count} — f(state) returns [value, next_state] or None to stop early.",
+            "tabulate{f, count, start?} — [f(start), f(start+1), ..., f(start+count-1)].",
+            "cycle{values, count} — Repeat the list until count items are collected.",
+            "enumerate_list{values, start?} — [[0,v0],[1,v1],...] with optional start index.",
+            "zip_map{keys, values} — Pair two lists into a dict.",
+            "window_map{f, values, size} — Apply f to each sliding window of size items.",
+            "sliding_reduce{f, values, window} — Reduce each sliding window to a single value.",
+            "batch_map{f, values, size} — Cut into chunks and apply f to each chunk.",
+            "run_length{values} — [[value, count], ...] run-length encoding.",
+            "run_length_decode{runs} — Inverse of run_length.",
+            "apply_n{f, value, n} — Apply f to value n times.",
+            "chain{lists} — Concatenate a list of lists into one flat list.",
+            "distinct_by{f, values} — Keep the first item for each distinct f(item).",
+            "split_by{f, values} — Split at items where f is true (delimiters dropped).",
+            "tee{f, values} — Call f on each item for side effects; return values unchanged.",
+            "indexed_filter{f, values} — [[index, value], ...] where f(index, value) is true.",
+            "expand{f, values} — Replace items with f(item) if it returns a list, else keep as-is.",
+            "Example: iter::generate{fn{x -> x*2}, 1, 6}  # [1, 2, 4, 8, 16, 32]",
+            "Example: iter::window_map{fn{w -> w[0]+w[1]}, [1,2,3,4], 2}  # [3, 5, 7]",
+        ],
+    ),
+    "predicates": (
+        "Composable predicate builders. Every function returns a function suitable for fp::filter, fp::all, etc. Requires fn{...}.",
+        [
+            "equals{expected} — True when value == expected.",
+            "not_equals{expected} — True when value != expected.",
+            "greater_than{threshold} / greater_or_equal{threshold} — Numeric comparison.",
+            "less_than{threshold} / less_or_equal{threshold} — Numeric comparison.",
+            "between{low, high} — True when low <= value <= high.",
+            "is_in{collection} / not_in{collection} — Membership test.",
+            "has_prefix{prefix} / has_suffix{suffix} — String starts/ends with.",
+            "contains{substring} — True when substring is in str(value).",
+            "matches{pattern} — True when the full string matches the regex pattern.",
+            "is_type{type_name} — True when type(value).__name__ == type_name.",
+            "is_none{} / is_not_none{} — None check (call with no arguments).",
+            "is_truthy{} / is_falsy{} — Bool conversion.",
+            "has_key{key} — True when value is a dict containing key.",
+            "length_equals{n} / length_at_least{n} / length_at_most{n} — Length tests.",
+            "key_satisfies{key, predicate} — True when predicate(d[key]) is true for a dict d.",
+            "not_pred{f} — Negate a predicate.",
+            "and_pred{f, g} — True when both predicates are true.",
+            "or_pred{f, g} — True when at least one predicate is true.",
+            "all_pred{predicates} — True when every predicate in the list is true.",
+            "any_pred{predicates} — True when at least one predicate in the list is true.",
+            "Example: fp::filter{predicates::between{2, 4}, [1,2,3,4,5]}  # [2, 3, 4]",
+            "Example: fp::filter{predicates::and_pred{predicates::greater_than{0}, predicates::less_than{10}}, data}",
+        ],
+    ),
+    "pipeline": (
+        "Build and run named multi-step data-transformation pipelines. Requires fn{...}.",
+        [
+            "step{name, f} — A single named pipeline step: [name, function].",
+            "run{steps, data} — Run a pipeline and return the final result.",
+            "run_traced{steps, data} — Run and return {result, trace} where trace lists each step's output.",
+            "run_each{steps, data_list} — Run the same pipeline on every item in data_list.",
+            "run_parallel{pipelines, data} — Run several pipelines on the same data; collect results.",
+            "run_conditional{condition, if_true_steps, if_false_steps, data} — Branch on condition(data).",
+            "run_while{condition, steps, data, max_iterations?} — Repeat while condition(data) is true.",
+            "run_until{condition, steps, data, max_iterations?} — Repeat until condition(data) is true.",
+            "append_step{steps, name, f} — New pipeline with one more step at the end.",
+            "prepend_step{steps, name, f} — New pipeline with one more step at the front.",
+            "concat_pipelines{a, b} — Join two pipelines into one.",
+            "step_names{steps} — List the names of steps in order.",
+            "Example: let clean = pipeline::step{\"strip\", fn{s -> s.strip()}}",
+            "Example: pipeline::run{[clean, upper], \"  hello  \"}  # \"HELLO\"",
+        ],
+    ),
+    "state": (
+        "Thread-safe mutable atoms and key-value stores with optional validators and change watchers. Requires fn{...}.",
+        [
+            "atom{initial, validator?} — Create a mutable container. validator is called on every new value.",
+            "deref{atom} — Read the current value of an atom.",
+            "swap{atom, f} — Replace the value with f(current), return the new value.",
+            "reset_atom{atom, value} — Replace the value unconditionally, return the new value.",
+            "watch{atom_or_store, handler} — Call handler(old, new) on every change. Returns handler.",
+            "unwatch{atom_or_store, handler} — Remove a previously added watcher.",
+            "store{initial?} — Create a key-value store, optionally pre-populated from a dict variable.",
+            "store_get{store, key, default?} — Get a value by key.",
+            "store_set{store, key, value} — Set a value and return it.",
+            "store_update{store, mapping} — Merge a dict into the store.",
+            "store_delete{store, key} — Remove a key; returns True if it existed.",
+            "store_all{store} — Snapshot of the whole store as a dict.",
+            "computed{f, atoms} — Call f(*[deref(a) for a in atoms]); recompute each time.",
+            "Example: let c = state::atom{0}  then  state::swap{c, fn{x -> x+1}}",
+            "Note: pass initial store data via a variable — let d = {...} then state::store{d}.",
+        ],
+    ),
+    "events": (
+        "In-process publish/subscribe event bus. Requires fn{...}.",
+        [
+            "subscribe{event, handler} — Register handler for an event. Returns the handler.",
+            "once{event, handler} — Like subscribe but fires only the first time.",
+            "unsubscribe{event, handler?} — Remove one handler, or all handlers if handler is omitted.",
+            "publish{event, data?} — Fire an event. Returns {delivered, errors}.",
+            "publish_many{events} — Fire several events; each is [event] or [event, data].",
+            "subscribers{event} — Number of handlers currently registered for an event.",
+            "log{limit?} — The most recent limit events that have been fired (default 100).",
+            "clear_log{} — Clear the event log.",
+            "reset{} — Remove all handlers and clear the log.",
+            "Example: events::subscribe{\"data\", fn{d -> state::reset_atom{last, d}}}",
+            "Example: events::publish{\"data\", 42}",
+        ],
+    ),
+    "async": (
+        "Concurrent execution with threads: parallel map, race, timeout, and timing. Requires fn{...}.",
+        [
+            "parallel_map{f, values, workers?} — Apply f to every item using a thread pool.",
+            "parallel_filter{f, values, workers?} — Keep items where f is true, evaluated in parallel.",
+            "parallel_all{f, values, workers?} — True when f is true for every item, in parallel.",
+            "parallel_any{f, values, workers?} — True when f is true for any item, in parallel.",
+            "parallel_map_indexed{f, values, workers?} — Apply f(index, value) in parallel.",
+            "run_all{functions} — Run zero-argument functions concurrently, collect all results.",
+            "race{functions, timeout?} — Return the result of whichever function finishes first.",
+            "with_timeout{f, timeout} — Call f() and raise TimeoutError if it exceeds timeout seconds.",
+            "timed{f} — Call f() and return [result, elapsed_seconds].",
+            "Example: async::parallel_map{fn{x -> x*2}, [1,2,3,4]}  # [2, 4, 6, 8]",
+            "Example: async::run_all{[fn{-> fetch_a{}}, fn{-> fetch_b{}}]}",
+            "Note: run_all and race take zero-argument functions — fn{-> expr}, not values.",
+        ],
+    ),
+    "functional": (
+        "Higher-order helpers that take functions: fn{x -> x * 2} or a function reference fn{math::numbers::is_prime}.",
+        [
+            "transform{values, function} — Apply a function to every item: transform{[1, 2], fn{x -> x * 10}} gives [10, 20].",
+            "select{values, predicate} — Keep the items for which the function is true.",
+            "reject{values, predicate} — Drop the items for which the function is true.",
+            "fold{values, function, initial?} — Combine items one by one: fold{[1, 2, 3], fn{a, b -> a + b}} gives 6.",
+            "scan{values, function, initial} — Like fold but returns every running result, starting with the initial value.",
+            "each{values, function} — Call a function on every item for its side effects; returns how many items were visited.",
+            "sort_by{values, key_function, descending?} — Sort items by the result of a function.",
+            "max_by{values, key_function} — The item with the largest function result.",
+            "min_by{values, key_function} — The item with the smallest function result.",
+            "sum_by{values, function} — Sum of a function applied to every item.",
+            "group_by{values, key_function} — Dictionary from each function result to the list of items that gave it.",
+            "index_by{values, key_function} — Dictionary from each function result to the (last) item that gave it.",
+            "partition_by{values, predicate} — Split into [matching, not matching].",
+            "unique_by{values, key_function} — Keep the first item for each distinct function result.",
+            "find_first{values, predicate, default?} — The first item for which the function is true, or default.",
+            "find_index{values, predicate} — Index of the first item for which the function is true, or -1.",
+            "any_match{values, predicate} — True if the function is true for at least one item.",
+            "all_match{values, predicate} — True if the function is true for every item.",
+            "none_match{values, predicate} — True if the function is true for no item.",
+            "count_if{values, predicate} — How many items the function is true for.",
+            "take_while{values, predicate} — Items from the start while the function stays true.",
+            "drop_while{values, predicate} — Everything after the leading items for which the function is true.",
+            "flat_map{values, function} — Apply a function that returns lists and join the results.",
+            "zip_with{first_values, second_values, function} — Combine two lists item by item with a function of two arguments.",
+            "times{count, function} — Call a function with 0, 1, ... count - 1 and collect the results.",
+            "iterate{function, start, count} — Start, f(start), f(f(start)), ... for `count` values.",
+            "apply_n{function, start, count} — Apply a function to a value `count` times.",
+            "pipe{start, functions...} — Send a value through functions in order: pipe{3, fn{x -> x + 1}, fn{x -> x * 2}} gives 8.",
+            "compose{functions...} — One function that applies the given functions from right to left.",
+            "memoize{function} — A version of a one-argument function that remembers earlier results.",
+            "Example: functional::select{[1, 2, 3, 4], fn{x -> x % 2 == 0}}  # [2, 4]",
         ],
     ),
     "sequences": (
@@ -1067,6 +1592,49 @@ _STDLIB_HELP = {
             "Example: tables::sort_rows{rows, \"mass\", True}",
         ],
     ),
+    "sql": (
+        "SQLite made simple: connect, declare tables in one call, then insert, find, update and delete without writing SQL.",
+        [
+            "connect{path?, database?, wal?, foreign_keys?} — Open (or create) a database file and name the connection; set wal to True for write-ahead logging.",
+            "close{database?} — Close a connection; returns True if it was open.",
+            "close_all{} — Close every open connection; returns how many were closed.",
+            "connections{} — Names of the open connections.",
+            "is_connected{database?} — True if a connection with this name is open.",
+            "init_schema{schema, database?} — Create missing tables, add missing columns and indexes in one call; replaces a hand-written init_db.",
+            "run{statement, params?, database?} — Run INSERT, UPDATE, DELETE or other SQL; returns changes and last_id.",
+            "run_many{statement, rows, database?} — Run one statement for many parameter sets, atomically; returns total changes.",
+            "script{statement, database?} — Run several SQL statements separated by semicolons.",
+            "query{statement, params?, database?} — Run a SELECT; returns a list of dictionaries, one per row.",
+            "query_one{statement, params?, database?} — Run a SELECT; returns the first row as a dictionary, or None.",
+            "scalar{statement, params?, database?} — Run a SELECT; returns the first column of the first row, or None.",
+            "insert{table_name, row, database?} — Insert a dictionary as a row; returns the new row id.",
+            "insert_many{table_name, rows, database?} — Insert a list of dictionaries atomically; returns how many rows were added.",
+            "upsert{table_name, row, key, database?} — Insert a row, or update it if the key column(s) already exist (they need a UNIQUE or PRIMARY KEY).",
+            "find{table_name, where?, order_by?, limit?, offset?, database?} — Rows of a table as dictionaries, filtered by a where dictionary.",
+            "find_one{table_name, where?, order_by?, database?} — The first matching row as a dictionary, or None.",
+            "get{table_name, key_value, key_column?, database?} — The row whose key column (default id) equals a value, or None.",
+            "update{table_name, changes, where, database?} — Change matching rows; returns how many changed. Pass \"*\" as where to change every row.",
+            "delete{table_name, where, database?} — Delete matching rows; returns how many were removed. Pass \"*\" as where to delete every row.",
+            "count{table_name, where?, database?} — Number of matching rows.",
+            "exists{table_name, where?, database?} — True if at least one row matches.",
+            "tables{database?} — Names of the tables in the database.",
+            "table_exists{table_name, database?} — True if the table exists.",
+            "columns{table_name, database?} — Column details: name, type, not_null, default and primary_key.",
+            "drop_table{table_name, database?} — Delete a table; returns True if it existed.",
+            "clear_table{table_name, database?} — Remove every row from a table; returns how many were removed.",
+            "begin{database?} — Start a transaction; changes are kept only after commit.",
+            "commit{database?} — Save the open transaction; returns False if none was open.",
+            "rollback{database?} — Undo the open transaction; returns False if none was open.",
+            "pragma{pragma_name, pragma_value?, database?} — Read or set a SQLite pragma such as foreign_keys or user_version.",
+            "backup{destination, database?} — Copy the database to a file; returns the destination path.",
+            "vacuum{database?} — Rebuild the file to reclaim unused space.",
+            "dump{database?} — The whole database as SQL text.",
+            "schema_text{database?} — The CREATE statements for every table and index.",
+            "export_csv{table_name, where?, database?} — A table's rows as CSV text with a header line.",
+            "import_csv{table_name, csv_text, database?} — Insert the rows of CSV text (with a header line); returns how many were added.",
+            "Example: sql::connect{\"app.db\"}; sql::init_schema{schema}; sql::insert{\"users\", user}; sql::find{\"users\", where}",
+        ],
+    ),
     "graphs": (
         "Graph algorithms. A graph is a dictionary of node: neighbours, e.g. {\"a\": [\"b\"]}, or with weights {\"a\": {\"b\": 2}}.",
         [
@@ -1115,6 +1683,17 @@ _STDLIB_HELP = {
             "Example: text::utils::snake_case{\"Hello World\"}  # hello_world",
         ],
     ),
+    "templates": (
+        "Fill text templates: $name placeholders replaced from a dictionary. In ChemQL source write $${name} for the braced form, because a plain ${...} in a string is ChemQL's own interpolation.",
+        [
+            "render{template, values} — Replace every placeholder; a missing value is an error.",
+            "render_safe{template, values} — Replace the placeholders that have values and leave the others untouched.",
+            "placeholders{template} — Names of the placeholders in a template, in order of first appearance.",
+            "render_each{template, items, separator?} — Render a template once per dictionary in a list and join the results.",
+            "render_row{template, row} — Render a template using a list's items as $1, $2, ... (1-based).",
+            "Example: templates::render{\"Hello $name!\", values}  # values = {\"name\": \"Ada\"}",
+        ],
+    ),
     "regex": (
         "Regular-expression matching, extraction, splitting, and replacing.",
         [
@@ -1134,6 +1713,19 @@ _STDLIB_HELP = {
             "escape_text{text} — Escape special characters so text matches literally.",
             "extract_numbers{text} — Every number in the text (integers, decimals, exponents) as numbers.",
             "Example: regex::find_all{\"[0-9]+\", \"a1 b22 c333\"}  # [\"1\", \"22\", \"333\"]",
+        ],
+    ),
+    "diff": (
+        "Compare texts: unified diffs, line and word changes, similarity.",
+        [
+            "unified{old_text, new_text, old_name?, new_name?, context?} — A unified diff (as used by patch and git) between two texts.",
+            "line_changes{old_text, new_text} — List of {op, old, new} blocks: equal, replace, delete or insert, in order.",
+            "summary{old_text, new_text} — How many lines were added, removed and left unchanged.",
+            "word_changes{old_text, new_text} — Word-level changes as [op, text] pairs where op is equal, delete or insert.",
+            "similarity{old_text, new_text} — Similarity from 0 to 1 based on matching characters.",
+            "is_identical{old_text, new_text} — True if the texts have the same lines (ignoring line-ending style).",
+            "close_matches{word, candidates, count?, cutoff?} — The candidates most similar to a word (for 'did you mean' suggestions).",
+            "Example: diff::summary{\"a\\nb\", \"a\\nc\"}  # {\"added\": 1, \"removed\": 1, \"unchanged\": 1}",
         ],
     ),
     "validate": (
@@ -1245,6 +1837,30 @@ _STDLIB_HELP = {
             "contrast_ratio{first_color, second_color} — WCAG contrast ratio between two colours (1 to 21).",
             "is_light{color} — True if black text would be more readable on this colour than white.",
             "Example: colors::rgb_to_hex{[255, 136, 0]}  # #ff8800",
+        ],
+    ),
+    "toml": (
+        "Read and write TOML configuration text.",
+        [
+            "parse{toml_text} — Parse TOML text into dictionaries, lists and values.",
+            "is_valid{toml_text} — True if the text is valid TOML.",
+            "dumps{data} — Write a dictionary as TOML text (tables for nested dictionaries, [[arrays]] for lists of dictionaries).",
+            "Example: toml::parse{\"name = \\\"demo\\\"\\nversion = 2\"}  # {\"name\": \"demo\", \"version\": 2}",
+        ],
+    ),
+    "xmldoc": (
+        "Parse, search and write XML. A node is a dictionary: {tag, attrs, text, children}.",
+        [
+            "parse{xml_text} — Parse XML text into a nested node dictionary.",
+            "is_valid{xml_text} — True if the text is well-formed XML without DTDs.",
+            "find_all{source, path} — Every node matching a path such as item or a/b/c (use .// for any depth); source is XML text or a node.",
+            "find{source, path} — The first node matching a path, or None.",
+            "text_of{source, path} — Text of the first node matching a path, or None.",
+            "attribute{node, name, default?} — An attribute of a node dictionary.",
+            "to_xml{node, pretty?} — Write a node dictionary as XML text.",
+            "escape_text{value} — Escape & < > for use inside XML text.",
+            "tags{source} — Every distinct tag name in a document.",
+            "Example: xmldoc::text_of{\"<a><b>hi</b></a>\", \"b\"}  # hi",
         ],
     ),
     "geometry": (
@@ -1628,6 +2244,8 @@ def _call_builtin(name, arguments):
     if entry is None:
         raise NameError((f"Unknown ChemQL built-in `{name}`" if NO_ANSI else f"Unknown ChemQL built-in \033[1m{name}\033[22m"))
     function, minimum, maximum = entry
+    if name in _SANDBOX_BLOCKED_BUILTIN_FUNCTIONS:
+        _sandbox_require(f"`{name}{{}}`")
     count = len(arguments)
     if count < minimum:
         raise TooFewArguments((f"Too few arguments for `{name}`: expected at least {minimum}, got {count}" if NO_ANSI else f"Too few arguments for \033[1m{name}\033[22m: expected at least {minimum}, got {count}"))
@@ -1939,6 +2557,12 @@ def _call_function(name, arguments):
                 i = end_risk + 1
                 continue
 
+            assert_match = re.fullmatch(r"assert\s+(.+)", line, re.IGNORECASE | re.DOTALL)
+            if assert_match:
+                _run_assertion(assert_match.group(1))
+                i += 1
+                continue
+
             signal_match = re.fullmatch(r"signal\s+(.+)", line, re.IGNORECASE)
             if signal_match:
                 raise ChemQLSignal(evaluate_python(signal_match.group(1)))
@@ -2146,10 +2770,48 @@ def _namespace_function_is_callable(name):
         return True
     return _CURRENT_NAMESPACE is not None and _CURRENT_NAMESPACE._chemql_name == namespace_name # type: ignore
 
+_STASHED_VALUE_NAMES = []
+
+
+def _stash_value(value):
+    """Keep an object that has no text form (a function, a quantity) under a temporary global name."""
+    name = "__chemql_value_" + uuid.uuid4().hex[:12]
+    python_globals[name] = value
+    _STASHED_VALUE_NAMES.append(name)
+    while len(_STASHED_VALUE_NAMES) > 256:
+        python_globals.pop(_STASHED_VALUE_NAMES.pop(0), None)
+    return name
+
+
+def _call_result_text(value):
+    """Text that stands for a call's result when it is substituted into an expression."""
+    if value is None:
+        return "None"
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, str):
+        return repr(value)
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if callable(value) or isinstance(value, Quantity):
+        return _stash_value(value)
+    # Recurse into containers so embedded callables and opaque objects survive.
+    if isinstance(value, (list, tuple)):
+        inner = ", ".join(_call_result_text(item) for item in value)
+        return "[" + inner + "]" if isinstance(value, list) else "(" + inner + ("," if len(value) == 1 else "") + ")"
+    if isinstance(value, dict):
+        pairs = ", ".join(_call_result_text(k) + ": " + _call_result_text(v) for k, v in value.items())
+        return "{" + pairs + "}"
+    # Anything else (custom objects, atoms, stores, etc.) that has no clean text form.
+    return _stash_value(value)
+
+
 def _expand_function_calls(text):
     """Expand function calls of the form name{arg1, arg2} in query text."""
     # This pass is only for top-level query expressions, not arbitrary strings.
     # The scanner preserves quoted strings and resolves innermost calls first.
+    if "fn{" in text:
+        text = _rewrite_function_literals(text)
     for _ in range(100):
         changed = False
         quote = None
@@ -2193,7 +2855,7 @@ def _expand_function_calls(text):
                     value = callable_attribute(
                         *positional_values, **keyword_values
                     )
-                    replacement = repr(value) if isinstance(value, str) else ("None" if value is None else str(value))
+                    replacement = _call_result_text(value)
                     text = text[:owner_start] + replacement + text[end + 1:]
                     changed = True
                     break
@@ -2388,8 +3050,12 @@ def _expand_function_calls(text):
                     values = [evaluate_python(arg) for arg in args]
                     value = callable_attribute(*values)
                 else:
-                    raise ChemQLError((f"Unknown function `{name}`" if NO_ANSI else f"Unknown function \033[1m{name}\033[22m"))
-                replacement = repr(value) if isinstance(value, str) else ("None" if value is None else str(value))
+                    message = f"Unknown function `{name}`" if NO_ANSI else f"Unknown function \033[1m{name}\033[22m"
+                    if _find_top_level_arrow(text[opening + 1:end]) >= 0:
+                        # `greet{name -> ...}` looks like a lambda; lambdas are written with `fn`.
+                        message += f". Did you mean `fn{{{text[opening + 1:end]}}}` or `let {name} = fn{{{text[opening + 1:end]}}}`?"
+                    raise ChemQLError(message)
+                replacement = _call_result_text(value)
                 text = text[:i] + replacement + text[end + 1:]
                 changed = True
                 break
@@ -2844,6 +3510,7 @@ def _run_shell_command_windows(command):
  
 def run_shell_command(command):
     global _shell_output_streamed
+    _sandbox_require("running shell commands")
 
     command = (
         command.replace("\r\n", "\n")
@@ -2944,6 +3611,10 @@ class ChemQLError(Exception):
         super().__init__(message)
         self.position = position
         self.length = length
+
+
+class ChemQLAssertionError(ChemQLError):
+    """Raised by a failing `assert` statement."""
 
 
 class _ChemQLUnknownCommand(ChemQLError):
@@ -4908,6 +5579,537 @@ STRUCTS = {}
 RECORDS = {}
 ENUMS = {}
 
+
+# ---------------------------------------------------------------------------
+# Quantities (5 mol), function values (fn{x -> x * 2}) and ${...} interpolation
+# ---------------------------------------------------------------------------
+
+_FUNCTION_NAME_PATTERN = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
+_LAMBDA_FRAMES = []  # parameter bindings of the lambdas that are running right now
+
+
+def _chemql_is_variable(name):
+    return name in CHEMQL_VARIABLES or name in python_globals
+
+
+class ChemQLFunctionValue:
+    """Base class for values created with fn{...}."""
+
+
+class ChemQLLambda(ChemQLFunctionValue):
+    """fn{x, y -> x + y}: a function whose body is a ChemQL expression.
+
+    The body is evaluated each time the function is called, so it may use
+    ChemQL calls, quantities, and other lambdas.  Variables of an enclosing
+    lambda are captured when the lambda is created.
+    """
+
+    def __init__(self, parameters, body, namespace=None):
+        self.parameters = tuple(parameters)
+        self.body = body
+        self.namespace = namespace
+        captured = {}
+        for frame in _LAMBDA_FRAMES:
+            captured.update(frame)
+        self.captured = {name: value for name, value in captured.items()
+                         if re.search(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", body)}
+
+    def __call__(self, *arguments):
+        global _CURRENT_NAMESPACE
+        if len(arguments) != len(self.parameters):
+            raise TypeError(f"{self!r} takes {len(self.parameters)} argument(s) but {len(arguments)} were given")
+        bindings = dict(self.captured)
+        bindings.update(zip(self.parameters, arguments))
+        missing = object()
+        previous_values = {name: python_globals.get(name, missing) for name in bindings}
+        previous_namespace = _CURRENT_NAMESPACE
+        saved_variables = CHEMQL_VARIABLES.copy()
+        if self.namespace is not None:
+            _CURRENT_NAMESPACE = self.namespace
+        python_globals.update(bindings)
+        CHEMQL_VARIABLES.update(bindings)
+        _LAMBDA_FRAMES.append(bindings)
+        try:
+            return _evaluate_header_expression(self.body)
+        finally:
+            _LAMBDA_FRAMES.pop()
+            _CURRENT_NAMESPACE = previous_namespace
+            CHEMQL_VARIABLES.clear()
+            CHEMQL_VARIABLES.update(saved_variables)
+            for name, old_value in previous_values.items():
+                if old_value is missing:
+                    python_globals.pop(name, None)
+                else:
+                    python_globals[name] = old_value
+
+    def __repr__(self):
+        return "fn{" + ", ".join(self.parameters) + " -> " + self.body + "}"
+
+
+class ChemQLFunctionRef(ChemQLFunctionValue):
+    """fn{name}: a reference to a named ChemQL function or built-in."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __call__(self, *arguments, **keywords):
+        resolved = _resolve_package_qualified_name(self.name)
+        if "::" not in resolved and _CURRENT_NAMESPACE is not None:
+            local = f"{_CURRENT_NAMESPACE._chemql_name}::{resolved}"  # type: ignore
+            if local in FUNCTIONS:
+                resolved = local
+        if resolved in FUNCTIONS:
+            if not _namespace_function_is_callable(resolved):
+                raise PermissionError(f"Function `{self.name}` is private")
+            return _call_function_with_values(resolved, arguments, keywords)
+        if "::" not in resolved and resolved in BUILTIN_FUNCTIONS:
+            function, minimum, maximum = BUILTIN_FUNCTIONS[resolved]
+            if resolved in _SANDBOX_BLOCKED_BUILTIN_FUNCTIONS:
+                _sandbox_require(f"`{resolved}{{}}`")
+            if len(arguments) < minimum or (maximum is not None and len(arguments) > maximum):
+                raise TypeError(f"`{self.name}` cannot take {len(arguments)} argument(s)")
+            return function(*arguments)
+        target = python_globals.get(resolved)
+        if "::" not in resolved and callable(target):
+            return target(*arguments, **keywords)
+        raise ChemQLError(f"Unknown function `{self.name}` in fn{{{self.name}}}")
+
+    def __repr__(self):
+        return "fn{" + self.name + "}"
+
+
+def _protected_literal(text):
+    """repr(text) with `::` split across adjacent literals so ChemQL's `::` -> `.` rewrite cannot alter it."""
+    literal = repr(text)
+    quote = literal[0]
+    return literal.replace("::", quote + " " + quote + "::")
+
+
+def _make_lambda(parameters, body):
+    return ChemQLLambda(parameters, body, _CURRENT_NAMESPACE)
+
+
+def _chemql_format_value(value, spec=""):
+    return format(value, spec) if spec else str(value)
+
+
+python_globals.update({
+    "Quantity": Quantity,
+    "UnitError": UnitError,
+    "__chemql_q": _make_quantity,
+    "__chemql_fn": _make_lambda,
+    "__chemql_fnref": ChemQLFunctionRef,
+    "__chemql_fmt": _chemql_format_value,
+})
+
+
+# --- sandbox mode ---------------------------------------------------------------
+# `chemql --sandbox` applies a strict allow-list to untrusted code: only a small set of
+# Python modules, no eval/exec/open, no dunder attributes, no shell or file built-ins,
+# and no file/network standard-library modules.  The bundled stdlib is trusted.  This is
+# defense in depth for running unfamiliar scripts, not a security boundary.
+
+SANDBOX_ENABLED = False
+_STDLIB_ROOT = Path(__file__).resolve().parent / "stdlib"
+_SANDBOX_BLOCKED_BUILTIN_FUNCTIONS = {
+    "read_text", "read_json", "read_csv", "read_lines", "write_text", "write_json", "write_csv",
+    "list_files", "file_exists", "run_spreadsheet_gui",
+}
+
+
+def _enable_sandbox():
+    global SANDBOX_ENABLED
+    SANDBOX_ENABLED = True
+
+
+def _sandbox_trusted():
+    namespace = _CURRENT_NAMESPACE
+    return bool(namespace is not None and namespace.__dict__.get("_chemql_trusted"))
+
+
+def _sandbox_require(feature):
+    if SANDBOX_ENABLED and not _sandbox_trusted():
+        raise PermissionError(f"Sandbox: {feature} is not allowed")
+
+
+def _sandbox_check_tree(tree):
+    if not SANDBOX_ENABLED or _sandbox_trusted():
+        return
+    problems = sandbox_violations(tree)
+    if problems:
+        raise PermissionError("Sandbox: " + "; ".join(problems))
+
+
+python_globals["__chemql_sandboxed"] = lambda: SANDBOX_ENABLED
+
+
+# --- assert / test blocks ----------------------------------------------------
+
+_TEST_MODE = False
+TEST_RESULTS = []
+_ISOLATED_CONTAINERS = (
+    "python_globals", "CHEMQL_VARIABLES", "FUNCTIONS", "DEFINITIONS", "STRUCTS", "RECORDS", "ENUMS",
+    "NAMESPACES", "CHEMQL_PACKAGE_BINDINGS", "CHEMQL_EXPLICITLY_LOADED_PACKAGES", "CHEMQL_PACKAGE_SOURCE_LOADED",
+    "MACROS", "reaction_state",
+)
+
+
+@contextlib.contextmanager
+def _isolated_state():
+    """Run code, then restore ChemQL's variables, functions and loaded packages."""
+    snapshots = {}
+    for name in _ISOLATED_CONTAINERS:
+        container = globals().get(name)
+        if isinstance(container, (dict, set, list)):
+            snapshots[name] = (container, container.copy())
+    algebra_state = _algebra.snapshot()
+    try:
+        yield
+    finally:
+        _algebra.restore(algebra_state)
+        for container, saved in snapshots.values():
+            if isinstance(container, dict):
+                container.clear()
+                container.update(saved)
+            elif isinstance(container, set):
+                container.clear()
+                container.update(saved)
+            else:
+                container[:] = saved
+
+
+def _unwrap_exception(exc):
+    """The original error behind the `Line N:` wrappers that process_lines adds."""
+    line_number = None
+    while isinstance(exc, RuntimeError) and exc.__cause__ is not None and str(exc).startswith("Line "):
+        match = re.match(r"Line (\d+):", str(exc))
+        if match and line_number is None:
+            line_number = int(match.group(1))
+        exc = exc.__cause__
+    return exc, line_number
+
+
+def _values_close(a, b, tolerance=1e-9):
+    if isinstance(a, Quantity) or isinstance(b, Quantity):
+        if not (isinstance(a, Quantity) and isinstance(b, Quantity)) or a.unit.dims != b.unit.dims:
+            return False
+        return math.isclose(a.si(), b.si(), rel_tol=tolerance, abs_tol=1e-12)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_values_close(x, y, tolerance) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_values_close(a[k], b[k], tolerance) for k in a)
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool) and not isinstance(b, bool):
+        return math.isclose(a, b, rel_tol=tolerance, abs_tol=1e-12)
+    return a == b
+
+
+def _split_comparison(expression):
+    """Split `a == b` at its top-level comparison operator; returns (left, operator, right) or None."""
+    depth = 0
+    quote = None
+    i = 0
+    while i < len(expression):
+        ch = expression[i]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0:
+            for operator_text in ("==", "!=", "<=", ">=", "<", ">"):
+                if expression.startswith(operator_text, i):
+                    return expression[:i].strip(), operator_text, expression[i + len(operator_text):].strip()
+        i += 1
+    return None
+
+
+def _run_assertion(text):
+    """Execute the part of an `assert` statement after the keyword."""
+    text = text.strip()
+    fails = re.fullmatch(r"fails\s+(.+)", text, re.IGNORECASE | re.DOTALL)
+    if fails:
+        try:
+            result = process_inline(fails.group(1))
+        except Exception:
+            return
+        # Unknown commands are reported as returned text rather than raised.
+        if isinstance(result, str) and re.match(r"\s*Error:", strip_ansi(result)):
+            return
+        raise ChemQLAssertionError(f"Expected an error from: {fails.group(1).strip()}")
+    close = re.fullmatch(r"close\s+(.+)", text, re.IGNORECASE | re.DOTALL)
+    if close:
+        arguments = _split_function_arguments(close.group(1))
+        if len(arguments) not in (2, 3):
+            raise SyntaxError("Use: assert close value, expected[, tolerance]")
+        values = [evaluate_python(argument) for argument in arguments]
+        tolerance = values[2] if len(values) == 3 else 1e-9
+        if not _values_close(values[0], values[1], tolerance):
+            raise ChemQLAssertionError(
+                f"Values are not close: {values[0]!r} vs {values[1]!r} (tolerance {tolerance})")
+        return
+    arguments = _split_function_arguments(text)
+    if not arguments or len(arguments) > 2:
+        raise SyntaxError('Use: assert condition  or  assert condition, "message"')
+    condition = arguments[0]
+    if evaluate_python(condition):
+        return
+    message = str(evaluate_python(arguments[1])) if len(arguments) == 2 else f"Assertion failed: {condition.strip()}"
+    comparison = _split_comparison(condition)
+    if comparison and len(arguments) == 1:
+        try:
+            left, operator_text, right = comparison
+            message += f"  (left: {evaluate_python(left)!r}, right: {evaluate_python(right)!r})"
+        except Exception:
+            pass
+    raise ChemQLAssertionError(message)
+
+
+def _run_test_block(name, body):
+    """Run one `test` block in isolation and record the result."""
+    started = time.perf_counter()
+    status, message, line = "pass", "", None
+    with _isolated_state():
+        try:
+            process_lines(body)
+        except Exception as exc:
+            inner, line = _unwrap_exception(exc)
+            status = "fail" if isinstance(inner, ChemQLAssertionError) else "error"
+            message = str(inner) if status == "fail" else f"{type(inner).__name__}: {inner}"
+    TEST_RESULTS.append({
+        "name": name, "status": status, "message": message, "line": line,
+        "seconds": time.perf_counter() - started,
+    })
+
+
+def _find_top_level_arrow(text):
+    depth = 0
+    quote = None
+    escaped = False
+    for index, ch in enumerate(text):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and text.startswith("->", index):
+            return index
+    return -1
+
+
+def _rewrite_function_literals(code):
+    """Rewrite fn{x -> body} and fn{name} into function values."""
+    if "fn{" not in code:
+        return code
+    out = []
+    i = 0
+    quote = None
+    escaped = False
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if quote is not None:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if code.startswith("fn{", i) and (i == 0 or not re.match(r"[A-Za-z0-9_.:]", code[i - 1])):
+            opening = i + 2
+            end = find_matching(code, opening, "{", "}")
+            inner = code[opening + 1:end]
+            arrow = _find_top_level_arrow(inner)
+            if arrow >= 0:
+                parameters = [p.strip() for p in inner[:arrow].split(",") if p.strip()]
+                body = inner[arrow + 2:].strip()
+                for parameter in parameters:
+                    if not parameter.isidentifier() or keyword.iskeyword(parameter):
+                        raise SyntaxError(f"Invalid parameter `{parameter}` in fn{{...}}")
+                if not body:
+                    raise SyntaxError("fn{...} needs an expression after ->")
+                piece = f"__chemql_fn({tuple(parameters)!r}, {_protected_literal(body)})"
+            else:
+                name = inner.strip()
+                if not _FUNCTION_NAME_PATTERN.fullmatch(name):
+                    raise SyntaxError("Write fn{name} for a function reference or fn{x -> expression} for a lambda")
+                piece = f"__chemql_fnref({_protected_literal(name)})"
+            i = end + 1
+            # fn{x -> body}{args} calls the function value right where it is written.
+            # Several argument groups chain, so curried functions read naturally:
+            # fn{a -> fn{b -> a + b}}{1}{2}.
+            while i < n and code[i] == "{" and not code.startswith("{{", i):
+                call_end = find_matching(code, i, "{", "}")
+                piece = f"({piece})({_rewrite_function_literals(code[i + 1:call_end])})"
+                i = call_end + 1
+            out.append(piece)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_interpolation_spec(expression):
+    """Split `x:.2f` into (`x`, `.2f`) when the colon is a top-level format separator."""
+    depth = 0
+    quote = None
+    for index, ch in enumerate(expression):
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == ":" and depth == 0:
+            if expression[index + 1:index + 2] == ":" or expression[index - 1:index] == ":":
+                continue
+            spec = expression[index + 1:]
+            if re.fullmatch(r"[<>=^+\- #0-9,_.a-zA-Z%]*", spec):
+                return expression[:index], spec
+    return expression, ""
+
+
+def _escaped_literal(quote, text):
+    """A string literal for `text` in which a literal `${` is split so it is not interpolated twice."""
+    return quote + text.replace("${", "$" + quote + " " + quote + "{") + quote
+
+
+def _interpolate_literal(quote, body):
+    if "${" not in body:
+        return quote + body + quote
+    pieces = []
+    literal = []
+    i = 0
+    n = len(body)
+    while i < n:
+        if body.startswith("$${", i):
+            literal.append("${")
+            i += 3
+            continue
+        if body.startswith("${", i):
+            depth, j, inner_quote = 1, i + 2, None
+            while j < n and depth:
+                c = body[j]
+                if inner_quote is not None:
+                    if c == inner_quote:
+                        inner_quote = None
+                elif c in ("'", '"'):
+                    inner_quote = c
+                elif c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                j += 1
+            if depth:
+                raise SyntaxError("Missing `}` in ${...} inside a string")
+            expression, spec = _split_interpolation_spec(body[i + 2:j - 1])
+            if literal:
+                pieces.append(_escaped_literal(quote, "".join(literal)))
+                literal = []
+            if not expression.strip():
+                raise SyntaxError("Empty ${} inside a string")
+            pieces.append(f"__chemql_fmt({expression.strip()}" + (f", {spec!r})" if spec else ")"))
+            i = j
+            continue
+        literal.append(body[i])
+        i += 1
+    if literal:
+        pieces.append(_escaped_literal(quote, "".join(literal)))
+    return "(" + " + ".join(pieces or [quote + quote]) + ")"
+
+
+def _rewrite_string_interpolation(code):
+    """Rewrite "pH = ${chem::ph{h}}" into string concatenation."""
+    if "${" not in code:
+        return code
+    out = []
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if ch in ("'", '"'):
+            if code.startswith(ch * 3, i):
+                close = code.find(ch * 3, i + 3)
+                close = n if close < 0 else close + 3
+                out.append(code[i:close])
+                i = close
+                continue
+            j, escaped = i + 1, False
+            while j < n:
+                c = code[j]
+                if escaped:
+                    escaped = False
+                elif c == "\\":
+                    escaped = True
+                elif c == ch:
+                    break
+                j += 1
+            else:
+                out.append(code[i:])
+                break
+            out.append(_interpolate_literal(ch, code[i + 1:j]))
+            i = j + 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _as_quantity(value):
+    if isinstance(value, Quantity):
+        return value
+    if isinstance(value, str):
+        converted = parse_quantity(value)
+        if isinstance(converted, Quantity):
+            return converted
+    raise UnitError(f"Expected a quantity such as 5 mol, got {value!r}")
+
+
+def _builtin_to(value, unit):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _make_quantity(value, unit)
+    return _as_quantity(value).to(unit)
+
+
+def _builtin_magnitude(value, unit=None):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    quantity_value = _as_quantity(value)
+    return quantity_value.value if unit is None else quantity_value.value_in(unit)
+
+
+def _builtin_unit_of(value):
+    return str(_as_quantity(value).unit)
+
+
+def _builtin_dimension(value):
+    return _as_quantity(value).dimension
+
+
 class ChemQLSignal(Exception):
     """A user-raised, recoverable ChemQL error."""
     def __init__(self, error_type):
@@ -5329,15 +6531,21 @@ def evaluate_python(code):
     # "text"name.attr  ->  "text" + str(name.attr). Whole string literals are
     # consumed first so quote pairs are never matched from their middle (which
     # used to corrupt dictionaries such as {"a.b": 1, "a.c": 2}).
+    # A plain name works the same way: "Hello "name  ->  "Hello " + str(name).
+    # Keywords (`in`, `if`, `and` ...) and names that start a call are left alone.
     code = re.sub(
         r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')'
-        r'((?:this|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)+)?',
+        r'((?:this|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)+'
+        r'|(?!(?:%s)\b)[A-Za-z_]\w*(?![\w{(\[.:]))?' % "|".join(sorted(keyword.kwlist)),
         lambda match: (
             match.group(1) + " + str(" + match.group(2) + ")"
             if match.group(2) else match.group(0)
         ),
         code,
     )
+    code = _rewrite_string_interpolation(code)
+    code = _rewrite_function_literals(code)
+    code = rewrite_quantities(code, _chemql_is_variable)
     query_values = {}
     rewritten = []
     i = 0
@@ -5378,10 +6586,12 @@ def evaluate_python(code):
         tree = ast.parse(rewritten, mode="eval")
         tree = _ChemQLStringAddition().visit(tree)
         ast.fix_missing_locations(tree)
+        _sandbox_check_tree(tree)
     except SyntaxError:
         module = ast.parse(rewritten, mode="exec")
         module = _ChemQLStringAddition().visit(module)
         ast.fix_missing_locations(module)
+        _sandbox_check_tree(module)
 
         for node in ast.walk(module):
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
@@ -5468,7 +6678,11 @@ def is_python_block_header(text):
         end = find_matching(code, start, "{{", "}}")
         code = code[:start] + "__chemql_query_placeholder" + code[end + 2:]
 
-    # ChemQL calls like name{...} are not Python; mask them for the check.
+    # Quantities (5 mol), fn{...}, ${...} and name{...} calls are not Python;
+    # rewrite or mask them so the header can be checked with Python's parser.
+    code = _rewrite_string_interpolation(code)
+    code = _rewrite_function_literals(code)
+    code = rewrite_quantities(code, _chemql_is_variable)
     code = _mask_chemql_calls(code)
 
     try:
@@ -5833,6 +7047,40 @@ def strip_ansi(text):
     return re.sub(r"\x1B(?:\[[0-?]*[ -/]*[@-~]|[@-_])", "", text)
 
 
+_ALGEBRA_USAGE = (
+    "Usage: algebra <maths>      e.g.  algebra diff x: x^3   |   algebra solve x^2 - 4 = 0\n"
+    "See `help{algebra}` for everything the algebra command accepts."
+)
+
+
+def _algebra_name_is_taken(text):
+    """True when `sym`/`algebra` is a ChemQL variable or function being used as one."""
+    text = text.strip()
+    word = re.match(r"\w+", text).group(0)
+    if word not in CHEMQL_VARIABLES and word not in FUNCTIONS:
+        return False
+    rest = text[len(word):].lstrip()
+    # `sym + 1`, `sym[0]`, `sym = 2` are expressions on the variable, `sym diff x: x` is the command.
+    return not rest or rest[0] in "+-*/%=<>!&|^,.([{)]}:"
+
+
+def _run_algebra_command(source):
+    """Run text of the `algebra` command and return what it prints."""
+    if not source:
+        return _ALGEBRA_USAGE
+    try:
+        return _algebra.run(source)
+    except _algebra.AlgebraError as exc:
+        raise ChemQLError(str(exc)) from exc
+
+
+def _algebra_plot_guard():
+    _sandbox_require("`algebra plot`")
+
+
+_algebra.set_plot_guard(_algebra_plot_guard)
+
+
 def process_inline(text):
     """Process one complete line of the chemql language."""
     stripped = text.strip()
@@ -5847,8 +7095,18 @@ def process_inline(text):
     except (SyntaxError, ValueError, TypeError):
         literal_value = None
     else:
-        if isinstance(literal_value, str):
+        if isinstance(literal_value, str) and "${" not in stripped:
             return literal_value
+
+    # `algebra ...` / `sym ...` hand the rest of the line to the symbolic engine untouched,
+    # so LaTeX such as \\frac{x}{y} is not mistaken for ChemQL calls.
+    algebra_source = _algebra.match_command(stripped)
+    if algebra_source is not None and not _algebra_name_is_taken(stripped):
+        return _run_algebra_command(algebra_source)
+
+    # fn{x -> ...} values and ${...} string interpolation are expressions.
+    if "fn{" in stripped or "${" in stripped:
+        stripped = _rewrite_function_literals(_rewrite_string_interpolation(stripped))
 
     # Native dynamically typed variables: `let name = expression`.
     let_match = re.fullmatch(r"let\s+((?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(?:::[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)?)\s*=\s*(.+)", stripped, re.DOTALL)
@@ -6135,6 +7393,8 @@ def _ensure_package_namespace(package_name, allow_namespace_only=False):
     cached = NAMESPACES.get(package_name)
     if cached is not None and package_name in CHEMQL_PACKAGE_SOURCE_LOADED:
         return cached
+    if package_name.split("::")[0] in SANDBOX_BLOCKED_MODULES:
+        _sandbox_require(f"loading the `{package_name.split('::')[0]}` package")
 
     parent_name, separator, leaf_name = package_name.rpartition("::")
     path = _find_cql_package_file(package_name)
@@ -6155,6 +7415,12 @@ def _ensure_package_namespace(package_name, allow_namespace_only=False):
     if parent is not None:
         # The canonical path must remain traversable (math::statistics).
         parent._set_member(leaf_name, namespace, True)
+    if path is not None:
+        # Code shipped in ChemQL's own stdlib folder is trusted in sandbox mode.
+        try:
+            namespace.__dict__["_chemql_trusted"] = _STDLIB_ROOT in Path(path).resolve().parents
+        except OSError:
+            namespace.__dict__["_chemql_trusted"] = False
 
     if path is not None and CHEMQL_PACKAGE_BINDINGS.get(package_name) != package_name:
         source_lines = path.read_text(encoding="utf-8").splitlines()
@@ -6347,7 +7613,7 @@ def _execute_load_statement(statement):
 _INLINE_BLOCK_SINGLE_WORDS = {
     "else", "risk", "fix", "cleanup", "endrisk", "endfor", "endwhile",
     "endif", "endfunc", "endstruct", "endrecord", "endenum",
-    "endnamespace", "enddefine",
+    "endnamespace", "enddefine", "endtest",
 }
 _INLINE_SHELL_OPENERS = {"```", "```bash", "```sh", "```cmd", "```terminal"}
 
@@ -6360,6 +7626,8 @@ def _is_block_segment(segment):
     if re.match(r"^\[\s*(?:for|while|if|elif|else|endblock|endfor|endwhile|endif)\b", s, re.IGNORECASE):
         return True
     if re.match(r"^(?:for|while|if|elif)\s+\S", s, re.IGNORECASE):
+        return True
+    if re.fullmatch(r"test\s+(?:\"[^\"]*\"|'[^']*'|[A-Za-z_][\w\- ]*)", s, re.IGNORECASE):
         return True
     if s.casefold() in _INLINE_BLOCK_SINGLE_WORDS:
         return True
@@ -6916,6 +8184,24 @@ def process_lines(lines):
             generated._chemql_tuple_fields = tuple_fields if kind == "struct" else tuple(fields)
             python_globals[type_name] = generated
             i = end + 1
+            continue
+
+        test_header = re.fullmatch(r"test\s+(\"[^\"]*\"|'[^']*'|[A-Za-z_][\w\- ]*)", stripped, re.IGNORECASE)
+        if test_header:
+            end = i + 1
+            while end < len(lines) and lines[end].strip().casefold() != "endtest":
+                end += 1
+            if end >= len(lines):
+                raise SyntaxError("Missing `endtest`" if NO_ANSI else "Missing \033[1mendtest\033[22m")
+            if _TEST_MODE:
+                _run_test_block(test_header.group(1).strip("\"'"), lines[i + 1:end])
+            i = end + 1
+            continue
+
+        assert_match = re.fullmatch(r"assert\s+(.+)", stripped, re.IGNORECASE | re.DOTALL)
+        if assert_match:
+            _run_assertion(assert_match.group(1))
+            i += 1
             continue
 
         if stripped.casefold() == "risk":
@@ -8204,7 +9490,7 @@ class ChemqlLexer(Lexer):
         "view", "help", "dump", "version", "return", "union", "intersection",
         "let", "unset", "variables", "macros", "definitions",
         "define", "func", "struct", "record", "enum", "risk", "fix", "cleanup",
-        "signal", "import", "remove", "load"
+        "signal", "import", "remove", "load", "algebra", "sym"
     }
     OPERATORS = {
         "and", "or", "has", "like", "like!", "likep", "sort", "limit",
@@ -8215,7 +9501,7 @@ class ChemqlLexer(Lexer):
         "endfor", "endwhile", "endif", "endrisk", "endstruct", "endrecord", "endenum",
         "endfunc", "enddefine", "func", "define", "struct", "record", "risk", "static",
         "fix", "cleanup", "signal", "import", "as", "return", "public", "private",
-        "required", "namespace", "endnamespace", "enum", "from"
+        "required", "namespace", "endnamespace", "enum", "from", "test", "endtest", "assert"
     }
     CONDITIONS = {
         "temperature", "pressure", "catalyst", "catalysts", "standard", "room",
@@ -8396,6 +9682,44 @@ class ChemqlLexer(Lexer):
         return get_line
 
 
+def _stdlib_function_names(module_name):
+    """Function names of a standard-library module, from loaded namespaces or the help registry."""
+    names = set()
+    namespace = NAMESPACES.get(module_name)
+    if namespace is not None:
+        names |= set(namespace._chemql_public)
+    entry = _STDLIB_HELP.get(module_name)
+    if entry:
+        for line in entry[1]:
+            match = re.match(r"([A-Za-z_]\w*)\{", line)
+            if match:
+                names.add(match.group(1))
+    return names
+
+
+def _stdlib_completion_candidates(fragment):
+    """Completions for a namespace fragment such as `math::nu` or `sql::fi`."""
+    modules = set(_STDLIB_HELP) | {name for name in NAMESPACES if "::" in name or name in _STDLIB_HELP}
+    results = set()
+    if "::" not in fragment:
+        return sorted(m for m in modules if m.startswith(fragment))
+    # longest module that the fragment already spells out, e.g. `math::numbers` in `math::numbers::is_p`
+    complete = [m for m in modules if fragment.startswith(m + "::")]
+    module = max(complete, key=len) if complete else None
+    if module is not None:
+        remainder = fragment[len(module) + 2:]
+        for name in _stdlib_function_names(module):
+            if name.startswith(remainder):
+                results.add(f"{module}::{name}")
+        for other in modules:
+            if other.startswith(module + "::") and other.startswith(fragment):
+                results.add(other)
+    for candidate in modules:
+        if candidate.startswith(fragment):
+            results.add(candidate)
+    return sorted(results)
+
+
 class ChemqlCompleter(Completer):
     """Context-aware completion for commands and dynamically created objects."""
 
@@ -8405,6 +9729,7 @@ class ChemqlCompleter(Completer):
         "help", "view", "dump", "let", "unset", "variables", "func", "define", "struct",
         "record", "enum", "risk", "fix", "cleanup", "signal", "import", "definitions", "macros",
         "endfor", "endwhile", "endif", "endrisk", "endstruct", "endrecord", "endenum", "endfunc", "enddefine",
+        "test", "endtest", "assert", "load", "algebra", "sym",
     )
     QUERY_OPERATORS = ["=", "!=", ">", "<", ">=", "<=", "like", "like!", "likep", "has", "sort", "limit", "count", "asc", "desc", "return", "and", "or", "union", "intersection"]
     CONTROL_COMPLETIONS = ["if ", "for ", "while ", "endfor", "endwhile", "endif", "risk", "fix", "cleanup", "endrisk", "struct ", "endstruct", "record ", "endrecord", "enum ", "endenum", "func ", "endfunc", "define ", "enddefine"]
@@ -8453,6 +9778,14 @@ class ChemqlCompleter(Completer):
         command_words = parts if trailing_space else parts[:-1]
         names = self._names()
 
+        # Namespaced names (math::numbers::is_prime) complete anywhere in a line.
+        namespace_fragment = re.search(r"([A-Za-z_]\w*(?:::\w*)+)$", text)
+        if namespace_fragment:
+            fragment = namespace_fragment.group(1)
+            for candidate in _stdlib_completion_candidates(fragment):
+                yield Completion(candidate, start_position=-len(fragment))
+            return
+
         def emit(values):
             seen = set()
             for value in values:
@@ -8469,7 +9802,9 @@ class ChemqlCompleter(Completer):
 
         command = command_words[0].casefold()
         suggestions = []
-        if command == "let":
+        if command in ("load", "import") and len(command_words) == 1:
+            suggestions = sorted(set(_STDLIB_HELP) | {p.stem for p in Path(".").glob("*.cql")})
+        elif command == "let":
             suggestions = ["name = value"] if len(command_words) == 1 else ["="]
         elif command == "unset":
             suggestions = sorted(names["variables"])
@@ -8874,7 +10209,7 @@ def _read_archive_manifest(archive_path):
         return tomllib.loads(raw.decode("utf-8"))
 
 
-def _download_package(name, version=None, force_replace=False):
+def _download_package(name, version=None, force_replace=False, allow_unsafe=False):
     if not _safe_package_name(name):
         raise RuntimeError("Invalid package name.")
     base = _registry_url()
@@ -8917,6 +10252,25 @@ def _download_package(name, version=None, force_replace=False):
         temp = Path(temporary)
         archive_path = temp / "package.tar.gz"
         archive_path.write_bytes(payload)
+        actual_digest = hashlib.sha256(payload).hexdigest()
+        expected_digest = release_info.get("sha256")
+        if isinstance(expected_digest, str) and expected_digest.strip():
+            if expected_digest.strip().lower() != actual_digest:
+                raise RuntimeError(
+                    "Checksum mismatch: the downloaded archive does not match the SHA-256 published by the "
+                    f"registry (expected {expected_digest.strip().lower()[:16]}..., got {actual_digest[:16]}...). "
+                    "Nothing was installed.")
+        report = scan_archive(archive_path)
+        if report.findings:
+            print(f"Safety scan: {report.summary()}")
+            for finding in report.findings[:8]:
+                print("  " + finding.format())
+            if len(report.findings) > 8:
+                print(f"  ... and {len(report.findings) - 8} more (run `chemql scan` on the archive for the full list)")
+        if report.counts["critical"] and not allow_unsafe:
+            raise RuntimeError(
+                "The local safety scan found critical problems in this package, so it was not installed. "
+                "Review the findings above; use --allow-unsafe only if you trust the author.")
         manifest = _read_archive_manifest(archive_path)
         manifest_name = str(manifest.get("name", ""))
         manifest_version = str(manifest.get("version", ""))
@@ -8971,9 +10325,9 @@ def _download_package(name, version=None, force_replace=False):
 def _package_command(args):
     try:
         if args.subcommand == "install":
-            return _download_package(args.name, args.version)
+            return _download_package(args.name, args.version, allow_unsafe=getattr(args, "allow_unsafe", False))
         if args.subcommand == "upgrade":
-            return _download_package(args.name, args.version, force_replace=True)
+            return _download_package(args.name, args.version, force_replace=True, allow_unsafe=getattr(args, "allow_unsafe", False))
         if args.subcommand == "upload":
             return _upload_project()
         if args.subcommand == "search":
@@ -9230,6 +10584,147 @@ def _init_project(name=None, directory="."):
     return 0
 
 
+def format_command(paths, check=False, show_diff=False):
+    """`chemql fmt`: re-indent ChemQL files. Returns an exit code."""
+    import difflib
+    files = _collect_cql_files(paths)
+    changed = 0
+    for file in files:
+        original = file.read_text(encoding="utf-8")
+        formatted = format_source(original)
+        if formatted == original:
+            continue
+        changed += 1
+        if show_diff:
+            sys.stdout.writelines(difflib.unified_diff(
+                original.splitlines(keepends=True), formatted.splitlines(keepends=True),
+                fromfile=str(file), tofile=str(file) + " (formatted)"))
+        if check:
+            print(f"Would reformat {file}")
+        elif not show_diff:
+            file.write_text(formatted, encoding="utf-8")
+            print(f"Reformatted {file}")
+    verb = "would be reformatted" if (check or show_diff) else "reformatted"
+    print(f"{changed} file(s) {verb}, {len(files) - changed} already formatted.")
+    return 1 if (check and changed) else 0
+
+
+def lint_command(paths, strict=False):
+    """`chemql lint`: report structural problems and likely bugs. Returns an exit code."""
+    modules = set(_STDLIB_HELP)
+    builtin_names = set(BUILTIN_FUNCTIONS)
+    errors = warnings = 0
+    files = _collect_cql_files(paths)
+    for file in files:
+        text = file.read_text(encoding="utf-8", errors="replace")
+        for diagnostic in lint_source(text, builtins=builtin_names, modules=modules):
+            print(diagnostic.format(str(file)))
+            if diagnostic.severity == "error":
+                errors += 1
+            elif diagnostic.severity == "warning":
+                warnings += 1
+    print(f"{len(files)} file(s) checked: {errors} error(s), {warnings} warning(s).")
+    return 1 if (errors or (strict and warnings)) else 0
+
+
+def scan_command(paths, as_json=False, strict=False):
+    """`chemql scan`: screen .cql files, folders or .tar.gz packages for risky behaviour."""
+    if not paths:
+        paths = ["."]
+    worst = 0
+    reports = {}
+    for raw in paths:
+        if not Path(raw).exists():
+            raise FileNotFoundError(f"No such file or folder: {raw}")
+        reports[raw] = scan_path(raw)
+    if as_json:
+        print(json.dumps({raw: report.to_dict() for raw, report in reports.items()}, indent=2))
+    for raw, report in reports.items():
+        if not as_json:
+            print(f"{raw}: {report.summary()}")
+            for finding in report.findings:
+                print("  " + finding.format())
+        if report.verdict == "unsafe":
+            worst = max(worst, 2)
+        elif report.verdict == "review":
+            worst = max(worst, 1)
+    if strict:
+        return 1 if worst else 0
+    return 1 if worst == 2 else 0
+
+
+def _set_no_ansi(value):
+    global NO_ANSI
+    NO_ANSI = bool(value)
+
+
+def _collect_cql_files(paths, only_with_tests=False):
+    files = []
+    for raw in paths or ["."]:
+        path = Path(raw)
+        if path.is_dir():
+            for candidate in sorted(path.rglob("*.cql")):
+                if any(part.startswith(".") for part in candidate.relative_to(path).parts):
+                    continue
+                files.append(candidate)
+        elif path.is_file():
+            files.append(path)
+        else:
+            raise FileNotFoundError(f"No such file or folder: {raw}")
+    if only_with_tests:
+        files = [f for f in files if re.search(r"^\s*test\s+\S", f.read_text(encoding="utf-8", errors="replace"), re.MULTILINE | re.IGNORECASE)]
+    return files
+
+
+def run_tests(paths=None, verbose=False):
+    """Run the `test` blocks of ChemQL files; returns a process exit code."""
+    global _TEST_MODE
+    explicit_files = [p for p in (paths or []) if Path(p).is_file()]
+    files = _collect_cql_files(paths, only_with_tests=not explicit_files)
+    if not files:
+        print('No tests found. Add `test "name"` ... `endtest` blocks to your .cql files.')
+        return 0
+    green = "" if NO_ANSI else "\033[32m"
+    red = "" if NO_ANSI else "\033[31m"
+    dim = "" if NO_ANSI else "\033[2m"
+    reset = "" if NO_ANSI else "\033[0m"
+    passed = failed = 0
+    previous_mode = _TEST_MODE
+    _TEST_MODE = True
+    try:
+        for file in files:
+            TEST_RESULTS.clear()
+            captured = io.StringIO()
+            file_error = None
+            with _isolated_state():
+                try:
+                    if verbose:
+                        process_lines(file.read_text(encoding="utf-8").splitlines())
+                    else:
+                        with contextlib.redirect_stdout(captured):
+                            process_lines(file.read_text(encoding="utf-8").splitlines())
+                except Exception as exc:
+                    inner, line = _unwrap_exception(exc)
+                    file_error = f"{type(inner).__name__}: {inner}" + (f" (line {line})" if line else "")
+            print(f"{file}")
+            for result in TEST_RESULTS:
+                mark = f"{green}✓{reset}" if result["status"] == "pass" else f"{red}✗{reset}"
+                detail = "" if result["status"] == "pass" else f" {dim}-{reset} {result['message']}"
+                print(f"  {mark} {result['name']}{detail}")
+                if result["status"] == "pass":
+                    passed += 1
+                else:
+                    failed += 1
+            if file_error:
+                failed += 1
+                print(f"  {red}✗ file failed to run{reset} {dim}-{reset} {file_error}")
+    finally:
+        _TEST_MODE = previous_mode
+    summary = f"{passed} passed, {failed} failed"
+    print(("" if failed == 0 else red) + summary + reset)
+    return 1 if failed else 0
+
+
 def main(ANSI: bool = True):
     if len(sys.argv) >= 2 and sys.argv[1] == "edit":
         from .codecql import main as codecql_main # type: ignore
@@ -9250,10 +10745,12 @@ def main(ANSI: bool = True):
     subparsers.add_parser("upload", help="Upload the current ChemQL package to the registry")
     p_install.add_argument("name")
     p_install.add_argument("--version", default=None)
+    p_install.add_argument("--allow-unsafe", action="store_true", help="Install even if the local safety scan finds critical problems")
 
     p_upgrade = subparsers.add_parser("upgrade", help="Upgrade an installed package")
     p_upgrade.add_argument("name")
     p_upgrade.add_argument("--version", default=None)
+    p_upgrade.add_argument("--allow-unsafe", action="store_true", help="Upgrade even if the local safety scan finds critical problems")
 
     p_search = subparsers.add_parser("search", help="Search the ChemQL package registry")
     p_search.add_argument("query")
@@ -9267,6 +10764,24 @@ def main(ANSI: bool = True):
     p_uninstall.add_argument("name")
 
     subparsers.add_parser("build", help="Build the current ChemQL package")
+
+    p_fmt = subparsers.add_parser("fmt", help="Format ChemQL files (consistent block indentation)")
+    p_fmt.add_argument("paths", nargs="*", help="Files or folders (default: the current folder)")
+    p_fmt.add_argument("--check", action="store_true", help="Do not write; exit 1 if any file needs formatting")
+    p_fmt.add_argument("--diff", action="store_true", help="Show what would change without writing")
+
+    p_lint = subparsers.add_parser("lint", help="Check ChemQL files for mistakes")
+    p_lint.add_argument("paths", nargs="*", help="Files or folders (default: the current folder)")
+    p_lint.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
+
+    p_scan = subparsers.add_parser("scan", help="Screen files or .tar.gz packages for risky behaviour")
+    p_scan.add_argument("paths", nargs="*", help="Files, folders or .tar.gz archives (default: the current folder)")
+    p_scan.add_argument("--json", action="store_true", help="Print the report as JSON")
+    p_scan.add_argument("--strict", action="store_true", help="Exit 1 unless the verdict is `safe`")
+
+    p_test = subparsers.add_parser("test", help="Run the test blocks in ChemQL files")
+    p_test.add_argument("paths", nargs="*", help="Files or folders (default: the current folder)")
+    p_test.add_argument("-v", "--verbose", action="store_true", help="Show output printed by the files")
 
     p_init = subparsers.add_parser("init", help="Create a ChemQL package project")
     p_init.add_argument("name", nargs="?", default=None)
@@ -9288,6 +10803,11 @@ def main(ANSI: bool = True):
         "--no-ansi",
         action="store_true",
         help="Strip ANSI escape sequences from output.",
+    )
+    parser.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="Restrict untrusted code: no eval/exec/open, no shell, files, or network modules.",
     )
     parser.add_argument(
         "--suppress-warnings",
@@ -9331,6 +10851,15 @@ def main(ANSI: bool = True):
     if args.subcommand:
         if args.command is not None or args.file is not None or args.output:
             parser.error("ChemQL subcommands cannot be combined with -c, -f, or -o.")
+        if args.subcommand == "test":
+            _set_no_ansi(not ANSI or args.no_ansi)
+            sys.exit(run_tests(args.paths, args.verbose))
+        if args.subcommand == "scan":
+            sys.exit(scan_command(args.paths, args.json, args.strict))
+        if args.subcommand == "fmt":
+            sys.exit(format_command(args.paths, args.check, args.diff))
+        if args.subcommand == "lint":
+            sys.exit(lint_command(args.paths, args.strict))
         sys.exit(_package_command(args))
 
     if args.upgrade is not None:
@@ -9342,6 +10871,8 @@ def main(ANSI: bool = True):
     global NO_ANSI, SUPPRESS_WARNINGS
 
     NO_ANSI = not ANSI or args.no_ansi or bool(args.output)
+    if args.sandbox:
+        _enable_sandbox()
     SUPPRESS_WARNINGS = args.suppress_warnings
 
     if args.output and args.command is None and args.file is None:
@@ -9432,7 +10963,7 @@ def multiline_input_needs_more(text):
         "endrisk": "risk", "endstruct": "struct", "endrecord": "record",
         "endenum": "enum", "endfunc": "func", "enddefine": "macro",
         "endfor": "for", "endwhile": "while", "endif": "if",
-        "[endblock]": "bracket", "endnamespace": "namespace",
+        "[endblock]": "bracket", "endnamespace": "namespace", "endtest": "test",
     }
     for source_line in source_lines:
         stripped = source_line.strip()
@@ -9461,6 +10992,8 @@ def multiline_input_needs_more(text):
             stack.append("macro")
         elif folded == "risk":
             stack.append("risk")
+        elif re.fullmatch(r"test\s+(?:\"[^\"]*\"|'[^']*'|[A-Za-z_][\w\- ]*)", stripped, re.IGNORECASE):
+            stack.append("test")
         elif re.match(r"^(for|while|if)\s+.+$", stripped, re.IGNORECASE) and not stripped.startswith("["):
             stack.append(folded.split(None, 1)[0])
         elif is_python_block_header(stripped):

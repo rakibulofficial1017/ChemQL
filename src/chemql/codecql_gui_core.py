@@ -45,7 +45,7 @@ TOKEN_TAGS = (
 
 _COMMANDS = (
     "search", "source", "set", "list", "clear", "return", "exit", "findel",
-    "findmol", "findre", "balance", "react", "load", "install", "dump",
+    "findmol", "findre", "balance", "algebra", "sym", "react", "load", "install", "dump",
     "view", "version", "help", "variables", "unset", "definitions",
     "macros", "add", "remove", "conditions",
 )

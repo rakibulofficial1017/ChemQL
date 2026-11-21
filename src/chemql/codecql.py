@@ -386,7 +386,7 @@ COMMANDS = {
     "findmol", "findre", "set", "add", "remove", "react", "balance",
     "conditions", "view", "help", "dump", "version", "let", "unset",
     "variables", "func", "define", "load", "import", "signal", "fix",
-    "cleanup", "arguments", "kwarguments"
+    "cleanup", "arguments", "kwarguments", "algebra", "sym"
 }
 CONTROL_KEYWORDS = {
     "if", "elif", "else", "endif", "for", "while", "in", "endfor",

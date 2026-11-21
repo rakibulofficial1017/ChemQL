@@ -26,7 +26,7 @@ from typing import Any, Callable, Sequence
 
 from .svg import FONT_FAMILY, PT_TO_PX, SvgCanvas, text_width
 from .web import Tab, Window
-
+from ..spreadsheet import Vector
 
 # --------------------------------------------------------------------------
 # Palette, themes, glyphs
@@ -291,7 +291,9 @@ def normalize_series(
         return names, columns, len(names) > 1
     if isinstance(data, list):
         return [series_name], [check_numbers(data, what)], False
-    raise TypeError(f"{what} must be a list, a dict of lists, or None")
+    if isinstance(data, (Vector, tuple)):
+        return [series_name], [check_numbers(list(data), what)], False
+    raise TypeError(f"{what} must be a Vector, a list, a dict of lists, or None")
 
 
 # --------------------------------------------------------------------------

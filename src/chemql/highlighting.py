@@ -14,7 +14,8 @@ BUILTIN_PROFILES = {
                 "findel", "findmol", "findre", "set", "add", "remove",
                 "react", "balance", "conditions", "view", "help", "dump",
                 "version", "let", "unset", "variables", "func", "define",
-                "load", "import", "signal", "fix", "cleanup", "arguments"
+                "load", "import", "signal", "fix", "cleanup", "arguments",
+                "algebra", "sym"
             ],
             "style": "command"
         },
