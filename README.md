@@ -6,7 +6,7 @@ ChemQL is a small language for querying, computing with, and simulating chemistr
 
 - **Distribution name:** `chemql-python`
 - **Import / CLI name:** `chemql`
-- **Language version:** `1.7.2` (per `chemql.__version__`)
+- **Language version:** `1.8.1` (per `chemql.__version__`)
 - **Editor version:** `codecql 0.1.2`
 - **GUI Editor version:** `CodecQLX 1.1.1`
 - **Author:** Mohammad Rakibul Islam

@@ -218,6 +218,7 @@ if os.name == 'nt':
 
 # Cross-platform raw keystroke capture
 if os.name == 'nt':
+    import ctypes
     import msvcrt
 
     WINDOWS_KEYS = {
@@ -225,17 +226,51 @@ if os.name == 'nt':
         0x4B: "arrow_left", 0x4D: "arrow_right",
         0x47: "arrow_home", 0x4F: "arrow_end",
         0x49: "page_up", 0x51: "page_down",
-        0x53: "delete", 0x93: "ctrl+delete", 0x73: "ctrl+arrow_left",
+        0x53: "delete", 0x52: "insert",
+        0x93: "ctrl+delete", 0x73: "ctrl+arrow_left",
         0x74: "ctrl+arrow_right", 0x8D: "ctrl+arrow_up",
-        0x91: "ctrl+arrow_down", 0x9B: "alt+arrow_left",
-        0x9D: "alt+arrow_right",
+        0x91: "ctrl+arrow_down", 0x77: "ctrl+arrow_home",
+        0x75: "ctrl+arrow_end", 0x86: "ctrl+page_up",
+        0x76: "ctrl+page_down",
+        0x9B: "alt+arrow_left", 0x9D: "alt+arrow_right",
+        0x98: "alt+arrow_up", 0xA0: "alt+arrow_down",
     }
+
+    # Windows' legacy console scan codes (read via msvcrt.getch) give Ctrl
+    # and Alt their own distinct byte values (see WINDOWS_KEYS above), but
+    # never encode the Shift state for arrows/Home/End/etc. the same way.
+    # GetAsyncKeyState lets us check Shift at the moment the key is read and
+    # fold it into the key name ourselves, which is what makes Shift+Arrow
+    # (and Shift+Home/End, Ctrl+Shift+Arrow, ...) selection work at all.
+    _VK_SHIFT = 0x10
+    _user32 = ctypes.windll.user32
+
+    def _shift_held():
+        return bool(_user32.GetAsyncKeyState(_VK_SHIFT) & 0x8000)
+
+    def _with_shift(base):
+        """Add "shift+" to a decoded key name if Shift is currently held,
+        inserting it after any ctrl/alt prefix that scan code already has."""
+        if not _shift_held() or "shift" in base:
+            return base
+        if "+" in base:
+            prefix, _, rest = base.partition("+")
+            return f"{prefix}+shift+{rest}"
+        return f"shift+{base}"
 
     def get_key():
         ch = msvcrt.getch()
         if ch in (b'\x00', b'\xe0'): # Arrow key prefixes on Windows
             ch2 = msvcrt.getch()
-            return WINDOWS_KEYS.get(ch2[0], f"arrow_{ch2.hex()}")
+            base = WINDOWS_KEYS.get(ch2[0])
+            if base is None:
+                # An extended key we don't recognize. Earlier this fell back
+                # to a fabricated name like "arrow_a0", which is a multi-
+                # character printable string with no "+" in it, so it passed
+                # straight through the handler's "insert as text" fallback
+                # and got typed into the document. Returning "" is a no-op.
+                return ""
+            return _with_shift(base)
         # No bracketed-paste signal exists here (see _is_paste_burst): drain
         # whatever is already queued and, if it looks like a paste rather
         # than a held key, deliver it as one "paste:" chunk so it is inserted
@@ -297,6 +332,17 @@ else:
                     return _decode_escape_sequence(sequence)
                 if sequence in (b"\x7f", b"\x08"):
                     return "alt+backspace"
+                if sequence == b"b":
+                    # macOS Terminal.app and iTerm2 send plain ESC b / ESC f
+                    # for Option+Left / Option+Right by default (the classic
+                    # Emacs/readline meta-b / meta-f word-movement bindings),
+                    # not an xterm-style CSI sequence with a modifier code.
+                    # Without this, these arrived as the generic "alt+b" /
+                    # "alt+f" below, which nothing in handle_key recognizes,
+                    # so Option+Arrow silently did nothing at all.
+                    return "alt+arrow_left"
+                if sequence == b"f":
+                    return "alt+arrow_right"
                 if sequence:
                     # ESC + one printable character is commonly Alt+<key>.
                     # Never insert an unknown multi-character escape sequence.
@@ -344,13 +390,14 @@ def load_color_styles():
             "property": 116, "builtin": 222,
         }
         ui_colors = {"line_numbers": 244, "status_background": 24,
-                     "status_foreground": 255}
+                     "status_foreground": 255, "selection_background": 24}
         config = {
             "syntax": {key: {"ansi256": value} for key, value in syntax_colors.items()},
             "ui": {
                 "line_numbers": {"ansi256": ui_colors["line_numbers"]},
                 "status_background": {"ansi256": ui_colors["status_background"], "channel": "background"},
                 "status_foreground": {"ansi256": ui_colors["status_foreground"]},
+                "selection_background": {"ansi256": ui_colors["selection_background"], "channel": "background"},
             },
         }
     groups = {}
@@ -380,6 +427,9 @@ UI_STYLES = COLOR_STYLES["ui"]
 MUTED = UI_STYLES["line_numbers"]
 STATUS_BG = UI_STYLES["status_background"]
 STATUS_FG = UI_STYLES["status_foreground"]
+# .get() with a fallback so a colors.json saved before this key existed
+# (by a user who customized their theme) still loads instead of KeyError-ing.
+SELECTION_BG = UI_STYLES.get("selection_background", "\x1b[48;5;24m")
 
 COMMANDS = {
     "search", "source", "list", "clear", "return", "exit", "findel",
@@ -952,7 +1002,7 @@ class Editor:
         if selection is not None:
             start, end = max(selection[0], line_start), min(selection[1], line_end)
             if start < end:
-                overlays.append((start, end, "\x1b[7m", 2))
+                overlays.append((start, end, SELECTION_BG, 2))
         for match_start, match_end in self.search_matches:
             start, end = max(match_start, line_start), min(match_end, line_end)
             if start < end:
@@ -1134,11 +1184,19 @@ class Editor:
         base_key = key.split("+")[-1]
         shift = "shift" in modifiers
         wordwise = bool(modifiers & {"ctrl", "alt"})
+        # Cmd (macOS) follows its own text-editing convention rather than
+        # ctrl/alt's word-wise movement: Cmd+Left/Right go to the start/end
+        # of the line, Cmd+Up/Down go to the start/end of the document.
+        super_held = "super" in modifiers
         if base_key in {
             "arrow_up", "arrow_down", "arrow_left", "arrow_right",
             "arrow_home", "arrow_end",
         }:
-            if "ctrl" in modifiers and base_key in {"arrow_up", "arrow_down"}:
+            if super_held and base_key in {"arrow_left", "arrow_right"}:
+                self._move_cursor("arrow_home" if base_key == "arrow_left" else "arrow_end", shift=shift)
+            elif super_held and base_key in {"arrow_up", "arrow_down"}:
+                self._move_to_document_edge("start" if base_key == "arrow_up" else "end", shift=shift)
+            elif "ctrl" in modifiers and base_key in {"arrow_up", "arrow_down"}:
                 self._scroll_view(-1 if base_key == "arrow_up" else 1)
             else:
                 self._move_cursor(base_key, shift=shift, wordwise=wordwise)
@@ -1661,6 +1719,17 @@ class Editor:
             elif self.cursor_y < len(self.lines) - 1:
                 self.cursor_y += 1
                 self.cursor_x = 0
+
+    def _move_to_document_edge(self, edge, shift=False):
+        if shift and self.selection_anchor is None:
+            self.selection_anchor = (self.cursor_x, self.cursor_y)
+        elif not shift:
+            self._clear_selection()
+        if edge == "start":
+            self.cursor_x, self.cursor_y = 0, 0
+        else:
+            self.cursor_y = len(self.lines) - 1
+            self.cursor_x = len(self.lines[self.cursor_y])
 
     def _move_word_left(self):
         line = self.lines[self.cursor_y]

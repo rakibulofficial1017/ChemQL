@@ -69,7 +69,7 @@ def test_ctrl_arrow_moves_by_word_and_shift_arrow_selects():
 
     editor.handle_key("shift+arrow_right")
     assert editor._selected_text() == "t"
-    assert "\x1b[7mt" in editor._highlight_line(editor.lines[0], 0)
+    assert f"{codecql.SELECTION_BG}t" in editor._highlight_line(editor.lines[0], 0)
 
 
 def test_terminal_arrow_modifiers_are_decoded():
@@ -278,3 +278,124 @@ def test_editor_draw_reserves_rows_above_terminal_pane(monkeypatch):
     assert "Ctrl+T Terminal" in screen
     assert screen.count("\r\n") == 7
     assert rendered.endswith("\x1b[1;3H")
+
+
+# --- Regression tests for the Windows / macOS / selection-rendering bugs ---
+
+def test_build_run_command_keeps_windows_paths_intact():
+    """A Windows path must survive as one argv element with no stray quote
+    characters. Previously it was quoted with shlex.quote (always POSIX
+    style) and then shlex.split(..., posix=False) never stripped those
+    quotes back off, so they ended up literally inside the path and the
+    file could never be opened."""
+    from chemql import codecql_gui_core as core
+
+    path = r"C:\Users\User\AppData\Local\Temp\tmpzek0wj33.cql"
+    argv = core.build_run_command("chemql -f $absoluteName", path)
+    assert path in argv
+    assert argv == ["chemql", "-f", path]
+    for arg in argv:
+        assert "'" not in arg and '"' not in arg
+
+
+def test_build_run_command_keeps_spaces_in_path():
+    from chemql import codecql_gui_core as core
+
+    path = "/home/user/My Script.cql"
+    argv = core.build_run_command("chemql -f $absoluteName", path)
+    assert argv == ["chemql", "-f", path]
+
+
+def test_windows_unmapped_extended_key_is_ignored_not_inserted(monkeypatch):
+    """An unrecognized Windows extended-key byte must not be typed into the
+    document as literal text. It previously fell back to a fabricated name
+    like "arrow_a0", which has no "+" in it and so was inserted as text by
+    the handler's printable-text fallback."""
+    if not hasattr(codecql, "WINDOWS_KEYS"):
+        return  # this get_key() variant only exists when os.name == 'nt'
+    assert codecql.WINDOWS_KEYS.get(0xFE) is None  # still genuinely unmapped
+
+    editor = codecql.Editor(None)
+    editor.lines = [""]
+    editor.handle_key("")  # what get_key() now returns for an unmapped code
+    assert editor.lines == [""]
+
+
+def test_windows_alt_arrow_up_down_are_now_mapped():
+    """0x98/0xA0 (Alt+Up / Alt+Down) were missing from WINDOWS_KEYS, so they
+    fell through to the same fabricated "arrow_98" / "arrow_a0" bug above."""
+    if not hasattr(codecql, "WINDOWS_KEYS"):
+        return
+    assert codecql.WINDOWS_KEYS[0x98] == "alt+arrow_up"
+    assert codecql.WINDOWS_KEYS[0xA0] == "alt+arrow_down"
+    # And they must not do anything destructive when dispatched, since
+    # nothing in handle_key binds this combination.
+    editor = codecql.Editor(None)
+    editor.lines = ["abc"]
+    editor.handle_key("alt+arrow_up")
+    editor.handle_key("alt+arrow_down")
+    assert editor.lines == ["abc"]
+
+
+def test_macos_option_arrow_moves_by_word():
+    """macOS Terminal.app/iTerm2 send plain ESC b / ESC f for Option+Left /
+    Option+Right by default, not an xterm CSI sequence. These used to decode
+    as the generic "alt+b" / "alt+f", which nothing handles, so Option+Arrow
+    did nothing at all."""
+    editor = codecql.Editor(None)
+    editor.lines = ["one two three"]
+    editor.cursor_x = len(editor.lines[0])
+
+    editor.handle_key("alt+arrow_left")
+    assert (editor.cursor_x, editor.cursor_y) == (8, 0)  # start of "three"
+
+    editor.handle_key("alt+arrow_right")
+    assert (editor.cursor_x, editor.cursor_y) == (13, 0)
+
+
+def test_cmd_arrow_follows_macos_line_and_document_conventions():
+    """Cmd+Left/Right go to the start/end of the line; Cmd+Up/Down go to the
+    start/end of the whole document. (Cmd is decoded as the "super"
+    modifier.) Shift still extends the selection."""
+    editor = codecql.Editor(None)
+    editor.lines = ["first line", "second line", "third line"]
+    editor.cursor_y = 1
+    editor.cursor_x = 3
+
+    editor.handle_key("super+arrow_left")
+    assert (editor.cursor_x, editor.cursor_y) == (0, 1)
+
+    editor.handle_key("super+arrow_right")
+    assert (editor.cursor_x, editor.cursor_y) == (len("second line"), 1)
+
+    editor.handle_key("super+arrow_down")
+    assert (editor.cursor_x, editor.cursor_y) == (len("third line"), 2)
+
+    editor.handle_key("super+arrow_up")
+    assert (editor.cursor_x, editor.cursor_y) == (0, 0)
+
+    # Shift+Cmd+Down selects from the start to the very end of the document.
+    editor.handle_key("shift+super+arrow_down")
+    assert editor._selected_text() == "\n".join(editor.lines)
+
+
+def test_selection_highlight_uses_background_color_not_reverse_video():
+    """Reverse video (\\x1b[7m) for the selection overlay is double-cancelled
+    by some terminals' own block-cursor rendering wherever the live cursor
+    sits on a selected cell (always true for the near edge of a backward
+    selection, e.g. after Ctrl+Shift+Left), making that one character look
+    unselected even though it is correctly included in the copied text. An
+    explicit background color does not have that self-cancelling property."""
+    editor = codecql.Editor(None)
+    editor.lines = ["one two"]
+    editor.cursor_x = len(editor.lines[0])
+
+    editor.handle_key("ctrl+shift+arrow_left")  # select "two" backward
+    assert editor._selected_text() == "two"
+
+    rendered = editor._highlight_line(editor.lines[0], 0)
+    assert "\x1b[7m" not in rendered
+    assert codecql.SELECTION_BG in rendered
+    # The character the live cursor now sits on (the 't' of "two", the start
+    # of a backward selection) must still carry the highlight.
+    assert f"{codecql.SELECTION_BG}t" in rendered

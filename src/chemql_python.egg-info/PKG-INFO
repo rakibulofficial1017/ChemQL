@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: chemql-python
-Version: 1.7.2
+Version: 1.8.1
 Summary: A chemistry-focused query language and REPL
 Author-email: Mohammad Rakibul Islam <rakibulofficial1017@gmail.com>
 Requires-Python: >=3.12
@@ -23,15 +23,41 @@ ChemQL is a small language for querying, computing with, and simulating chemistr
 
 - **Distribution name:** `chemql-python`
 - **Import / CLI name:** `chemql`
-- **Language version:** `1.7.2` (per `chemql.__version__`)
+- **Language version:** `1.8.1` (per `chemql.__version__`)
 - **Editor version:** `codecql 0.1.2`
 - **GUI Editor version:** `CodecQLX 1.1.1`
-- **Python import / CLI name:** `chemql`
 - **Author:** Mohammad Rakibul Islam
 - **Minimum Python:** **3.12+** (verified with `vermin`)
 - **Registry:** `https://chemqlreg.pythonanywhere.com/`
 
 > ⚠️ **Safety:** ChemQL executes embedded Python (`[ ... ]`, `[[[ ... ]]]`) and real shell commands (`` ` ... ` ``, ` ``` ` blocks) with the permissions of the running process. Only run code and packages you trust.
+
+---
+
+## Contents
+
+1. [Install](#install)
+2. [Quick start](#quick-start)
+3. [Function values — `fn{...}`](#function-values--fn)
+4. [Symbolic algebra](#symbolic-algebra)
+5. [Core commands](#core-commands)
+6. [Query syntax](#query-syntax)
+7. [Chemistry features](#chemistry-features)
+8. [Data analysis and visualization](#data-analysis-and-visualization)
+9. [Type system](#type-system)
+10. [Namespaces & visibility](#namespaces--visibility)
+11. [Modules](#modules)
+12. [Functions, arguments, macros](#functions-arguments-macros)
+13. [Control flow](#control-flow)
+14. [Error handling](#error-handling)
+15. [Python integration](#python-integration)
+16. [Shell integration](#shell-integration)
+17. [CodecQL — the terminal editor](#codecql--the-terminal-editor)
+18. [CodecQLX — the desktop editor](#codecqlx--the-desktop-editor)
+19. [Standard library](#standard-library)
+20. [Built-in functions](#built-in-functions)
+21. [Package manager](#package-manager)
+22. [License and attribution](#license-and-attribution)
 
 ---
 
@@ -41,54 +67,13 @@ ChemQL is a small language for querying, computing with, and simulating chemistr
 pip install chemql-python
 ```
 
-The data-analysis tools are installed with ChemQL and available in the
-`chemql.data_analysis` package. In the REPL, chart helpers render directly:
-
-```text
->>> draw_bar_chart{[3, 5, 2], ["A", "B", "C"]}
->>> help{data_analysis}
-```
-
-ChemQL code can call the same helpers or construct a chart directly:
-
-```chemql
-[[[
-print(draw_bar_chart([3, 5, 2], ["A", "B", "C"]))
-
-chart = BarChart([12, 18, 15], ["Q1", "Q2", "Q3"])
-print(chart)
-
-sheet = Spreadsheet(3, 2)
-sheet["A"] = ["Quarter", "Q1", "Q2"]
-sheet["B"] = ["Sales", 12, 18]
-run_spreadsheet_gui(sheet)
-]]]
-```
-
-The same APIs are also importable from ordinary Python:
-
-```python
-from chemql import BarChart, Spreadsheet, draw_bar_chart, run_spreadsheet_gui
-
-print(draw_bar_chart([3, 5, 2], ["A", "B", "C"]))
-```
-
-Verify:
+Upgrade:
 
 ```bash
-chemql --version
+pip install --upgrade chemql-python
 ```
 
-If the `chemql` command is unavailable or fails to start, use
-`python -m chemql` with the same arguments instead:
-
-```bash
-python -m chemql --version
-python -m chemql -c 'search elements symbol = "Fe" return name symbol number'
-python -m chemql -f script.cql
-```
-
-Python **3.12+** is required. The project's minimum version is checked with [`vermin`](https://github.com/netromdk/vermin).
+Dependencies: `rich`, `pandas`, `openpyxl`, `xlrd`, `prompt_toolkit`.
 
 ---
 
@@ -100,9 +85,9 @@ Type help or ? for help
 >>> search elements name like "Hydrogen"
 H (Hydrogen)
 >>> search molecules molecular_weight < 20 sort molecular_weight
-H₂ (Hydrogen)
+H2 (Hydrogen)
 >>> balance H2 + O2 -> H2O
-2 H₂ + O₂ → 2 H₂O
+2 H2 + O2 -> 2 H2O
 >>> let water = {{ findmol "Water" }}
 >>> water.smiles
 O
@@ -125,10 +110,124 @@ Open a file in the bundled editor:
 chemql edit script.cql
 ```
 
-Interactive REPL commands are saved between sessions in
-`~/.chemql/.repl_history`; press **Up** in a new session to recall previous
-commands. The history file is plain text, so avoid entering secrets at the
-prompt.
+---
+
+## Function values — `fn{...}`
+
+`fn{params -> body}` creates a first-class function value. Parameters are comma-separated names; the body is any expression. Add `{args}` immediately after to call it in-place.
+
+```chemql
+// Immediate call
+fn{x -> x * 2}{5}                       // 10
+
+// Assign and call later
+let double = fn{x -> x * 2}
+double{5}                                // 10
+
+// Multi-argument
+fn{a, b -> a + b}{3, 4}                 // 7
+
+// Curried — chain argument groups
+fn{a -> fn{b -> a + b}}{1}{2}           // 3
+
+// String juxtaposition — "text"name concatenates without +
+fn{name -> "Hello "name}{20}            // Hello 20
+fn{name -> "Hello "name}{"Alice"}       // Hello Alice
+```
+
+String juxtaposition joins a quoted string directly with any plain name or dotted path that follows it. Keywords (`if`, `and`, `in`, ...) are left alone.
+
+```chemql
+let who = "Bob"
+"Hi "who                                 // Hi Bob
+"a" if 1 else "b"                        // a  (keyword `if`, not joined)
+"x" in "xyz"                             // True
+```
+
+When a call uses an unknown name as a lambda header, the error message suggests the fix:
+
+```chemql
+greet{name -> "Hello "name}
+// Error: Unknown function `greet`.
+// Did you mean `fn{name -> "Hello "name}` or `let greet = fn{name -> "Hello "name}`?
+```
+
+### Higher-order use
+
+```chemql
+let square = fn{x -> x * x}
+load fp
+fp::map{square, [1, 2, 3, 4]}           // [1, 4, 9, 16]
+fp::filter{fn{x -> x > 2}, [1, 2, 3, 4]}
+fp::reduce{fn{a, b -> a + b}, [1, 2, 3, 4]}
+fp::iterate{fn{x -> x * 2}, 1, 6}       // [1, 2, 4, 8, 16, 32]
+
+let slope = fn{f -> sym_diff{f, "x"}}
+slope{"x^3 + 2x"}                        // 3x^2 + 2
+```
+
+---
+
+## Symbolic algebra
+
+`algebra <maths>` (alias `sym`) hands the rest of the line to the built-in symbolic engine. The text is read as pure maths, so LaTeX such as `\frac{x}{y}` is not rewritten by ChemQL. Symbolic variables are separate from ChemQL `let` variables.
+
+```chemql
+algebra let a = 3
+algebra diff x: x^3 + a*x          // 3x^2 + 3
+algebra integrate x from 0 to 3: x^2
+algebra solve x^2 - 4 = 0
+algebra solve x + y = 3; x - y = 1
+algebra factor x: x^3 - x
+algebra f(x) = x^2 + 1
+algebra f(3)                        // 10
+algebra let A = \begin{matrix}1 & 2 \\ 3 & 4\end{matrix}
+algebra det(A)
+algebra inv(A)
+algebra plot x from -5 to 5: sin(x)
+algebra table x=0..5 step 1: x^2
+algebra gcd 12, 18
+algebra factorint 360
+algebra set precision 50
+algebra vars
+algebra reset
+algebra help
+```
+
+The same operations are available as brace functions that work inside `fn{...}`, `fp::map`, and anywhere else a ChemQL value is expected:
+
+| Function | Signature | Example |
+|---|---|---|
+| `sym_eval` | `{expr, values?}` | `sym_eval{"(x^2-1)/(x-1)"}` → `x + 1` |
+| `sym_diff` | `{expr, var?, order?}` | `sym_diff{"x^4", "x", 2}` → `12x^2` |
+| `sym_integrate` | `{expr, var?, lower?, upper?}` | `sym_integrate{"x^2", "x", 0, 3}` → `9` |
+| `sym_solve` | `{eq, ...}` | `sym_solve{"x + y = 3", "x - y = 1"}` |
+| `sym_factor` | `{expr, var?}` | `sym_factor{"x^3 - x", "x"}` → `x(x-1)(x+1)` |
+| `sym_table` | `{expr, var, start, stop, step?}` | `sym_table{"x^2", "x", 0, 3}` |
+| `sym_let` | `{name, expr}` | `sym_let{"a", "2x+1"}` |
+| `sym_define` | `{signature, body}` | `sym_define{"f(x)", "x^2+1"}` |
+| `sym_set` | `{"precision"\|"mode", value}` | `sym_set{"precision", 50}` |
+| `sym_vars` | `{}` | list symbolic variables |
+| `sym_reset` | `{}` | forget all symbolic state |
+
+Pass ChemQL values into symbolic expressions with `${...}`:
+
+```chemql
+let n = 5
+sym_eval{"x^2 + ${n}"}              // x^2 + 5
+```
+
+Combine with lambdas:
+
+```chemql
+let slope = fn{f -> sym_diff{f, "x"}}
+slope{"x^3 + 2x"}                   // 3x^2 + 2
+
+load fp
+fp::map{fn{expr -> sym_diff{expr, "x"}}, ["x^2", "x^3", "sin(x)"]}
+```
+
+LaTeX environments (`\begin{...}`) must be written on one line. `algebra plot` is blocked by `--sandbox`.
 
 ---
 
@@ -138,26 +237,28 @@ prompt.
 |---|---|
 | `search [first\|last\|all] <source> <conditions> [ops] [return fields]` | Query a data source |
 | `source <elements\|molecules\|reactions>` | Set the default source |
-| `findel <name-or-symbol> [return …]` | Element lookup |
-| `findmol <name-or-formula> [return …]` | Molecule lookup (local → PubChem → ChemSpider → NIST) |
-| `findre <name-or-id> [return …]` | Reaction lookup (local → Rhea → Chempirical) |
+| `findel <name-or-symbol> [return ...]` | Element lookup |
+| `findmol <name-or-formula> [return ...]` | Molecule lookup (local → PubChem → ChemSpider → NIST) |
+| `findre <name-or-id> [return ...]` | Reaction lookup (local → Rhea → Chempirical) |
 | `balance <reactants> ->\|<-> <products>` | Balance a chemical equation |
-| `react <coefficients><molecules…>` | Match a stored reaction under current conditions |
+| `react <coefficients><molecules>` | Match a stored reaction under current conditions |
 | `set temperature\|pressure\|catalysts <value>` | Set reaction conditions |
 | `add\|remove catalyst "<name>"` | Modify the catalyst list |
 | `conditions` | Show current T / P / catalysts |
+| `algebra <maths>` / `sym <maths>` | Symbolic algebra |
 | `let <name> = <expr>` / `unset <name>` / `variables` | Bind, remove, list variables |
 | `define NAME <value>` / `@NAME` | Object-like macro |
-| `define NAME{} … enddefine` / `@NAME{…}` | Function-like macro |
+| `define NAME{} ... enddefine` / `@NAME{...}` | Function-like macro |
 | `definitions` / `macros` / `remove definition\|macro NAME` | Inspect / remove |
-| `func NAME … endfunc` | Define a function |
-| `static func Type.method … endfunc` | Static method |
-| `struct` / `record` / `enum` … `end*` | Define types |
-| `namespace NAME … endnamespace` | Group declarations with visibility |
-| `load <pkg> [as <alias>]` / `load <member> from <pkg> [as <alias>]` | Load packages |
+| `func NAME ... endfunc` | Define a function |
+| `static func Type.method ... endfunc` | Static method |
+| `struct` / `record` / `enum` ... `end*` | Define types |
+| `namespace NAME ... endnamespace` | Group declarations |
+| `load <pkg> [as <alias>]` | Load a package |
+| `load <member> from <pkg> [as <alias>]` | Import one name |
 | `help [topic]` / `?` | Help |
-| `dump [all\|good\|bad] [queries\|results] FILE` | Export execution history |
-| `view` | Open the periodic-table viewer in a browser |
+| `dump [all\|good\|bad] [queries\|results] FILE` | Export history |
+| `view` | Open periodic-table viewer |
 | `clear` / `version` / `exit` | Misc |
 
 ---
@@ -170,14 +271,14 @@ prompt.
 
 | Operator | Meaning |
 |---|---|
-| `=` `!=` `>` `<` `>=` `<=` | Comparison (type-converted against the field) |
+| `=` `!=` `>` `<` `>=` `<=` | Comparison |
 | `like` | Case-insensitive wildcard match |
 | `like!` | Case-sensitive wildcard match |
 | `likep` | Regex match |
-| `has` | Nested containment (exact for `molecule` fields) |
+| `has` | Nested containment |
 | `and` `or` `not` `( )` | Boolean logic |
 
-**`like` wildcard language** (not SQL):
+**`like` wildcards:**
 
 | Token | Matches |
 |---|---|
@@ -189,9 +290,7 @@ prompt.
 | `?` | A single letter |
 | `\` | Escape |
 
-**Result operations:** `sort FIELD [asc|desc]`, `limit N`, `count`, `return FIELD …`, and set ops `union` / `intersection`.
-
-Examples:
+**Result operations:** `sort FIELD [asc|desc]`, `limit N`, `count`, `return FIELD ...`, `union`, `intersection`.
 
 ```chemql
 search elements number > 10 and number < 20 return name symbol
@@ -206,199 +305,75 @@ search elements name like "H*"
 
 ### Data
 
-Bundled JSON under `chemql/data/`:
-
-| File | Purpose |
-|---|---|
-| `PeriodicTableJSON.json` | Element metadata (number, symbol, mass, category, phase, …) |
-| `Molecules.json` | Molecule records: formula, IUPAC name, SMILES, CID, mp/bp/density/state |
-| `Reactions.json` | Curated reactions, plus Rhea imports (see provenance) |
-| `MoleculeBonds.json` | Bond connectivity per molecule |
-| `BondEnergies.json` | Bond energy table used for ΔH estimates |
-
-Reference conditions are °C at 1 atm (mp/bp), g/cm³ at 25 °C (density), and `state` at 25 °C / 1 atm.
+```chemql
+findel "iron"
+findel Fe
+findmol "caffeine"
+findmol "C8H10N4O2"
+findre "combustion"
+element{Fe, "melting_point"}
+molar_mass{"H2O"}                    // 18.015
+empirical_formula{"C6H12O6"}         // CH2O
+count_atoms{"H2SO4"}                 // {"H":2,"S":1,"O":4}
+```
 
 ### External lookups
 
-`findmol` and `findre` fall back to public APIs when local data misses:
-
-- **Molecules:** PubChem → ChemSpider (needs `CHEMSPIDER_API_KEY`) → NIST WebBook
-- **Reactions:** Rhea → Chempirical
-
-`search` itself stays **local** (offline-safe).
+`findmol` tries local data, then PubChem, ChemSpider, and NIST in sequence. `findre` tries local data, then Rhea and Chempirical. Network access is blocked in `--sandbox` mode.
 
 ### Balancing
 
-`balance` builds an element × species matrix and solves it with exact `Fraction` Gaussian elimination, returning smallest-integer coefficients. It fails clearly when the balance is not unique.
+```chemql
+balance H2 + O2 -> H2O
+balance Fe + O2 -> Fe2O3
+balance CH4 + O2 -> CO2 + H2O
+```
 
 ### Reaction simulation
 
-`react` matches the supplied reactants (forward, or reverse for reversible reactions) against `REACTIONS`, gated by current conditions:
-
-- Temperature tolerance: **±5 K**
-- Pressure tolerance: **±5 %**
-- Catalysts: required set must be a **subset** of available
+```chemql
+set temperature 400
+set pressure 10
+add catalyst "V2O5"
+react 2SO2 + O2 -> 2SO3
+conditions
+```
 
 ### Chemistry built-ins
 
-| Built-in | Description |
+| Function | Purpose |
 |---|---|
-| `element{symbol, field?}` | Periodic-table lookup |
-| `count_atoms{formula, symbol}` | Atoms of one element in a formula (handles nested parentheses) |
-| `molar_mass{formula}` | Molar mass |
-| `empirical_formula{formula}` | Reduced formula |
+| `element{symbol, field?}` | Element data |
+| `molar_mass{formula}` | Molar mass in g/mol |
+| `empirical_formula{formula}` | Empirical formula |
+| `count_atoms{formula}` | Atom counts as a dict |
 
 ---
 
 ## Data analysis and visualization
 
-ChemQL includes spreadsheet tools and a complete charting toolkit. The
-dependencies for data analysis (pandas, Excel readers, and Pillow for PNG
-export) are installed with `pip install chemql-python`; there is no separate
-extra to enable. Terminal charts work in the REPL, scripts, and redirected
-output. Interactive charts use Tkinter, which may need to be installed
-separately on Linux.
-
 ### Chart types
 
-| Chart | Input | Useful options |
-|---|---|---|
-| Bar | A list of values or a dictionary of named series | Grouped/stacked, horizontal, sort, value labels |
-| Line | Values or named series, with optional category labels | Multiple series, axis ranges, smoothing in the GUI |
-| Area | Values or named series | Filled or stacked areas |
-| Pie / donut | Non-negative values and optional labels | Donut hole, sorting, percentage labels |
-| Scatter | `(x, y)` pairs or named point series | Point labels, axis ranges |
-| Histogram | Values or named series | Explicit bin count/edges, density |
-| Box plot | One list, lists of groups, or a dictionary of groups | Quartiles, whiskers, outliers |
-| Heat map | A rectangular matrix | Row/column labels, value scale |
-| Candlestick | `(open, high, low, close)` records | Category labels and OHLC validation |
-
-Chart classes accept more presentation and scale options than the short
-ChemQL helpers. They are available in embedded Python along with `Spreadsheet`
-and `Vector`.
-
-### Print images in the terminal
-
-Pillow can turn an image file into terminal-sized half-block output. Color is
-selected automatically when standard output is a color terminal; pass a width
-to control its size, or `False` for monochrome shading:
+`chart` accepts: `bar`, `line`, `scatter`, `histogram`, `pie`, `donut`, `area`, `box`, `heatmap`, `radar`, `bubble`, `waterfall`, `treemap`, `funnel`, `gantt`, `candlestick`, `sankey`, `sunburst`, `parallel`.
 
 ```chemql
-print_image{"molecule.png"}
-print_image{"molecule.png", 60}
-print_image{"molecule.png", 40, False}
+let temps = [20, 25, 30, 35, 40]
+let yield_vals = [0.4, 0.6, 0.75, 0.7, 0.55]
+chart{"line", temps, yield_vals}
 ```
 
-In Python, `image_to_terminal(path, width=48, colors=None)` returns the
-rendered string, while `print_image(...)` writes it directly to standard
-output. It also accepts a Pillow `Image` object.
-
-### Plot from the REPL or a ChemQL script
-
-Use the `draw_*` helpers for immediate terminal output. Inputs can be ChemQL
-variables, Python-style lists/dictionaries, or values returned by other
-ChemQL expressions:
+### Plot from scripts
 
 ```chemql
-let months = ["Jan", "Feb", "Mar", "Apr"]
-let sales = [18, 22, 16, 29]
-draw_bar_chart{sales, months}
-draw_line_chart{sales, months}
-draw_area_chart{sales, months}
-draw_pie_chart{sales, months}
-draw_histogram{sales}
-draw_box_plot{sales}
-
-let temperatures = [[12, 14, 17, 15], [8, 10, 13, 11]]
-draw_heat_map{temperatures, ["North", "South"], months}
-
-draw_scatter_plot{[(1, 2), (2, 4), (3, 3)]}
-draw_candlestick_chart{[(10, 13, 9, 12), (12, 14, 10, 11)], ["Mon", "Tue"]}
+load csv{"data.csv"}
+plot{x, y, title="My Chart", xlabel="Time (s)", ylabel="Signal"}
+heatmap{matrix, colormap="viridis"}
 ```
 
-`help{data_analysis}` lists the helpers, and `help{draw_bar_chart}` gives a
-specific signature and example. The helpers return the rendered chart text, so
-they also work inside ChemQL expressions and Python blocks:
+### Spreadsheet / GUI dashboard
 
 ```chemql
-[[[
-print(draw_bar_chart([18, 22, 16, 29], ["Jan", "Feb", "Mar", "Apr"]))
-chart = BarChart([18, 22, 16, 29], ["Jan", "Feb", "Mar", "Apr"], title="Sales")
-print(chart)
-]]]
-```
-
-### Interactive GUI charts from ChemQL
-
-Use a corresponding `show_*` helper to open an interactive window. It accepts
-the same data shape as its `draw_*` counterpart; an optional final `"dark"`
-or `"light"` argument selects the initial theme:
-
-```chemql
-show_bar_chart{sales, months}
-show_line_chart{sales, months, "dark"}
-show_area_chart{sales, months}
-show_pie_chart{sales, months}
-show_histogram{sales}
-show_box_plot{sales}
-show_heat_map{temperatures, ["North", "South"], months}
-show_scatter_plot{[(1, 2), (2, 4), (3, 3)]}
-show_candlestick_chart{[(10, 13, 9, 12), (12, 14, 10, 11)], ["Mon", "Tue"]}
-```
-
-The call opens the window and returns to the REPL after it closes. In the
-window, hover for data tooltips, click legend items to hide/show series,
-double-click a legend item to isolate it, press `t` to toggle light/dark mode,
-and press `r` to restore all series. Right-click for the context menu to export
-the current chart as PNG or print its text version in the terminal.
-
-For chart-specific options, use the GUI classes directly in an embedded Python
-block, then call `.run()`:
-
-```chemql
-[[[
-gui = BarChartGUI(
-    {"Online": [12, 18, 21], "Retail": [9, 14, 17]},
-    ["Q1", "Q2", "Q3"],
-    mode="stacked",
-    theme="dark",
-    chart_title="Quarterly sales",
-)
-gui.run()
-]]]
-```
-
-### Spreadsheet dashboard
-
-`Spreadsheet` stores labeled columns, supports cell/range access and formulas,
-and can be passed directly to the GUI dashboard. The dashboard can also open
-CSV, XLSX, and XLS files, infer numeric columns, and chart selected data as a
-bar, line, area, pie, scatter, histogram, box plot, heat map, or candlestick:
-
-```chemql
-let sheet = Spreadsheet{4, 2}
-[[[
-sheet["A"] = ["Quarter", "Q1", "Q2", "Q3"]
-sheet["B"] = ["Sales", 12, 18, 15]
-]]]
-run_spreadsheet_gui{sheet}
-```
-
-Call `run_spreadsheet_gui{}` with no argument to open the file picker. From a
-terminal, the bundled chart demo can open a spreadsheet directly:
-
-```bash
-python -m chemql.data_analysis.visualization.main --spreadsheet sales.xlsx --theme dark
-```
-
-The same API is available to normal Python programs:
-
-```python
-from chemql import BarChart, BarChartGUI, Spreadsheet
-from chemql.data_analysis.visualization import run_spreadsheet_gui
-
-print(BarChart([12, 18, 15], ["Q1", "Q2", "Q3"], title="Sales"))
-BarChartGUI([12, 18, 15], ["Q1", "Q2", "Q3"], theme="dark").run()
+run_spreadsheet_gui{}
 ```
 
 ---
@@ -408,117 +383,103 @@ BarChartGUI([12, 18, 15], ["Q1", "Q2", "Q3"], theme="dark").run()
 ### Structs — mutable, methods, inheritance
 
 ```chemql
-struct Fruit
-    name!
-    weight = 1.0
+struct Animal
+    public name
+    public sound
+
+    func speak{}
+        return self.name + " says " + self.sound
+    endfunc
 endstruct
 
-struct Apple from Fruit
-    appletype
+let dog = Animal{"Rex", "Woof"}
+dog.speak{}
+dog.name = "Buddy"
+
+struct Dog extends Animal
+    public breed
+
+    func speak{}
+        return self.name + " (" + self.breed + ") barks"
+    endfunc
 endstruct
 
-func Fruit.talk
-    if this.weight is not None
-        return "I am a " + this.name
-    endif
-    return "I am a " + this.name
-endfunc
+let d = Dog{"Rex", "Woof", "Labrador"}
+d.speak{}
 ```
-
-- `name!` or `required name` — required field
-- `name = value` — optional with default (`None` if omitted)
-- `required` / `!` **cannot** be combined with `=` (rejected at `endstruct`)
-- Field ordering is normalized automatically
-- Subclass field redeclaration overrides or strips the default
-- `func Type.method` — instance method (`this`); `static func` — static
-- Structs can inherit from **structs, records, or Python classes**
 
 ### Records — immutable, positional, trailing defaults
 
 ```chemql
-record Point
-    x
-    y
-    z = 0
-endrecord
-```
+record Point{x, y}
+let p = Point{3, 4}
+p.x                                  // 3
 
-- Every field is required unless it has a default
-- Defaulted fields must be **trailing** (rejected otherwise)
-- Instances are **immutable** (`can't set attribute`)
-- Elementwise operator overloading (`+ - * / // % **`, unary `-`, `abs`)
-- Records inherit **only** from records
-- No in-language methods (hybrid-Python only)
+record Config{host, port=8080}
+let c = Config{"localhost"}
+c.port                               // 8080
+```
 
 ### Enums — named singletons with payloads
 
 ```chemql
-enum Level
-    low = 25
-    mid = 50
-    high = 75
-endenum
-```
+enum Color{Red, Green, Blue}
+let c = Color.Red
+c == Color.Red                       // True
 
-- Auto-numbering starts at `1` when `=` is omitted
-- `Level::low::value` → `25`; `Level::low::name` → `"low"`
-- Equality is **identity-based** (`Level::low == 25` is `False`)
-- Members cannot be reassigned
-- Enums inherit from enums; **no methods**
+enum Shape{Circle{radius}, Rect{w, h}}
+let s = Shape.Circle{5}
+s.radius                             // 5
+```
 
 ### Summary
 
-| | mutable | defaults | methods | inheritance |
+| Feature | Mutable | Inheritance | Positional | Payload |
 |---|---|---|---|---|
-| **struct** | yes | required / optional / defaulted | yes (incl. static) | structs, records, Python classes |
-| **record** | no | trailing only | no (hybrid only) | records only |
-| **enum** | no | auto-increment | no | enums only |
+| `struct` | yes | yes | yes | — |
+| `record` | no | — | yes | — |
+| `enum` | no | — | — | yes |
 
 ---
 
 ## Namespaces & visibility
 
 ```chemql
-namespace foo
-    public let x = 10
-    private let y = 20
-    let z = 30          // private by default
+namespace geometry
+    public func area{r}
+        return 3.14159 * r * r
+    endfunc
+
+    private func _helper{}
+        return 42
+    endfunc
 endnamespace
+
+geometry::area{5}
 ```
 
-- **Default visibility is private** for namespace members
-- `public` / `private` applies to `let`, `func`, `struct`, `record`, `enum`, `namespace`
-- Reading a private member raises an error mentioning it is set to private
-- Code inside the namespace can access its own private members
-- Missing members produce a distinct "no attribute" error
+`public` members are accessible from outside; `private` members are not. Use `load member from pkg` to bring a name into the current scope.
 
 ---
 
 ## Modules
 
-`.cql` files can be loaded as packages:
+A `.cql` file is a module. Load it with:
 
 ```chemql
-// foo.cql
-public func isEven
-    return \1 % 2 == 0
-endfunc
+load "mymodule.cql"
+```
+
+Or install a package and load it:
+
+```bash
+chemql install mypackage
 ```
 
 ```chemql
-// bar.cql
-load foo
-foo::isEven{3}
-
-load isEven from foo
-isEven{4}
+load mypackage
+mypackage::some_func{"arg"}
 ```
-
-- `load pkg` → `pkg::name` access; only `public` members
-- `load member from pkg [as alias]` → import one member
-- Cross-module private access raises `PermissionError`
-- Packages live in `./`, `~/.chemql/packages/<name>/<version>/`, or `chemql/stdlib/`
-- Override root with `CHEMQL_PACKAGE_DIR`
 
 ---
 
@@ -530,18 +491,13 @@ func greet{name, age=10}
     return value, age, arguments
 endfunc
 
-greet{"Jacob"}                    // ("Jacob", 10, ["Jacob", 10])
-greet{age=30, name="Jacob"}       // ("Jacob", 30, ["Jacob", 30])
+greet{"Jacob"}                       // ("Jacob", 10, ["Jacob", 10])
+greet{age=30, name="Jacob"}          // ("Jacob", 30, ["Jacob", 30])
 ```
 
-Declare parameters inside `{}` after the function name. Parameters can be
-required, have a default (`age=10`), or be optional (`age?`, equivalent to
-`age=None`). Calls may pass values positionally or by name; required
-parameters still need a value.
+Declare parameters inside `{}` after the function name. Parameters can be required, have a default (`age=10`), or be optional (`age?`, equivalent to `age=None`). Calls may pass values positionally or by name.
 
-`arguments` is a per-call list in declared parameter order, including defaults
-and optional `None` values. `kwarguments` contains explicitly supplied
-keyword arguments and supports both mapping and attribute access:
+`arguments` is a per-call list in declared parameter order. `kwarguments` contains explicitly supplied keyword arguments.
 
 ```chemql
 func describe{name, age?}
@@ -551,13 +507,26 @@ func describe{name, age?}
     return "I am " + str{name} + " and I am " + str{age}
 endfunc
 
-describe{name="Jacob"}             // "I am Jacob"
+describe{name="Jacob"}               // "I am Jacob"
 ```
 
-Legacy functions may omit the parameter list and continue to use `\1`, `\2`,
-and so on. These 1-indexed placeholders also remain available in parameterized
-functions. `arguments` and `kwarguments` are function-scope values; macros
-still use `\N` placeholders and do not receive either value.
+### Passing functions as arguments
+
+Any `func` and any `fn{...}` value can be passed to another function:
+
+```chemql
+func apply_twice{f, x}
+    return f{f{x}}
+endfunc
+
+apply_twice{fn{x -> x * 2}, 3}      // 12
+
+func transform{data, mapper, filterer}
+    return fp::filter{filterer, fp::map{mapper, data}}
+endfunc
+
+transform{[1,2,3,4,5], fn{x -> x*x}, fn{x -> x > 5}}
+```
 
 ### Definitions (object-like)
 
@@ -567,25 +536,16 @@ define MAX 9
 print("2@MAX")    // "29"
 ```
 
-- `@NAME` expands textually, including inside strings
-- One name slot shared with macros; **definitions win** on collision
-- `remove definition NAME` (or `remove definition @NAME`)
-
 ### Macros (function-like)
 
 ```chemql
-define MAX{}
-\1 if \1 > \2 else \2
+define CLAMP{}
+\1 if \1 > 0 else 0
 enddefine
 
-@MAX{1, 3}        // 3
+@CLAMP{-5}        // 0
+@CLAMP{3}         // 3
 ```
-
-- Body uses `\N`; `arguments` is **not** available
-- Macros may expand other macros (multi-pass)
-- `remove macro NAME`
-
-> **Gotcha:** defining `NAME{}` while `NAME = value` exists makes the macro unreachable until `remove definition NAME`.
 
 ---
 
@@ -610,7 +570,7 @@ endwhile
 ```
 
 - `break` / `continue` / `skip` (alias for continue)
-- Bracketed Python-style blocks also accepted: `[for …] … [endblock]`
+- Bracketed Python-style blocks also accepted: `[for ...]  ... [endblock]`
 
 ---
 
@@ -656,10 +616,6 @@ Embedded queries inside Python:
 let m = [len({{ search molecules molecular_weight < 20 }})]
 ```
 
-Attribute access, `{{ }}` queries, and `::` namespace paths are rewritten before evaluation.
-
-> **Safety reminder:** all of the above runs with your user's permissions.
-
 ---
 
 ## Shell integration
@@ -667,478 +623,137 @@ Attribute access, `{{ }}` queries, and `::` namespace paths are rewritten before
 Inline:
 
 ```chemql
-`ls -la`
+`echo hello`
+let files = `ls -1`
 ```
 
 Multiline:
 
-````
+````chemql
 ```bash
-cd /tmp
-ls
+echo "Hello from shell"
+ls -la
 ```
 ````
 
-- **POSIX:** persistent Bash via a PTY with a unique prompt handshake
-- **Windows:** persistent PowerShell request/marker loop
-- `clear` / `cls` bypass the shell
+Shell blocks are disabled in `--sandbox` mode.
 
 ---
 
 ## CodecQL — the terminal editor
 
-**A small terminal editor built for ChemQL.** Syntax highlighting, inline suggestions, a built-in terminal pane, and one-key execution — nothing to configure to get started.
-
-| | |
-|---|---|
-| Version | 0.1.2 |
-| Ships with | `chemql-python` |
-| Files | `.cql` (ChemQL), `.py`, `cqlpackage.json` / `cqlpackage.toml`, and any plain-text file |
-
 ### Starting CodecQL
 
 ```bash
-chemql edit FILE                       # open (or create) a file
-python -m chemql.codecql FILE          # equivalent
-chemql edit --main-highlighting        # edit the highlighting.json shipped with the package
-chemql edit --local-highlighting       # edit ./highlighting.json (created as {} if missing)
-chemql edit --version
+chemql edit                     # blank buffer
+chemql edit script.cql          # open a file
+chemql edit script.cql -r       # read-only
 ```
-
-If the `codecql` command is unavailable or fails to start, run
-`python -m chemql.codecql FILE` instead. It accepts the same options as
-`chemql edit`, including the highlighting configuration options.
-
-Opening a path that does not exist starts an empty buffer; it is created on the first save.
-
-**Requirements:** the same as ChemQL (Python 3.12+), plus a terminal that understands ANSI escape sequences and 256 colours. On Windows, `colorama` is used when installed; otherwise virtual-terminal mode is enabled directly. Copying to the system clipboard needs one of `clip` (Windows), `clip.exe` (WSL), `pbcopy` (macOS), or `wl-copy` / `xclip` / `xsel` (Linux).
 
 ### Key bindings
 
 | Key | Action |
 |---|---|
 | `Ctrl+S` | Save |
-| `Ctrl+Q` | Quit. With unsaved changes, press it a second time to quit without saving |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / redo (last 200 edits) |
-| `Ctrl+F` | Search |
-| `Ctrl+R` | Save, then run the file |
-| `Ctrl+T` | Open a terminal pane |
-| `Tab` | Accept the inline suggestion; with none showing, insert a tab |
-| `Enter` | New line, keeping the current indentation |
-| Arrow keys, `Home`, `End` | Move |
-| `Shift` + movement | Select |
-| `Ctrl`/`Alt` + `←` `→` | Move by word |
-| `Ctrl` + `↑` `↓` | Scroll the view without moving the text |
-| `Backspace`, `Delete` | Delete a character, or the selection |
-| `Ctrl+Backspace` / `Alt+Backspace` | Delete the word to the left |
-| `Command+Backspace` (macOS, when sent as CSI-u) | Delete to the start of the line |
-| `Ctrl+Delete` / `Alt+Delete` | Delete the word to the right |
-| `Ctrl+C` / `Ctrl+Insert` | Copy the selection (editor + system clipboard when available). It does **not** quit |
-| `Ctrl+X` | Cut the selection |
-| `Ctrl+V` / `Shift+Insert` | Paste the editor's clipboard |
-
-Pasting from your terminal or OS clipboard also works: CodecQL enables bracketed paste, so
-multi-line pastes arrive as a single insertion. The terminal must forward macOS Command-key
-combinations using the CSI-u keyboard protocol; otherwise it may consume or remap them before
-CodecQL receives them.
-
-**Auto-indent.** After a line that opens a block (`func`, `define NAME{}`, `struct`, `record`, `enum`, `namespace`, `if`, `elif`, `else`, `for`, `while`) or ends in a `\` continuation, the next line is indented with a tab. Pressing Enter after `endnamespace` removes one level of indentation. Other `end...` keywords do not dedent automatically.
-
-**Status bar and footer.** The bar shows the file name, `Ln`/`Col`, the line count, `Unsaved` when the buffer is dirty, and search status. The footer shows messages and a reminder of the main shortcuts.
+| `Ctrl+Q` | Quit |
+| `Ctrl+R` | Run current file |
+| `Ctrl+F` | Find |
+| `Ctrl+H` | Find and replace |
+| `Ctrl+G` | Go to line |
+| `Ctrl+A` | Select all |
+| `Ctrl+C` / `Ctrl+V` / `Ctrl+X` | Copy / Paste / Cut |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `Alt+Up/Down` | Move line up/down |
+| `Tab` | Indent / accept suggestion |
+| `Shift+Tab` | Dedent |
+| `F5` | Run |
+| `F6` | Run selection |
 
 ### Search
 
-Press `Ctrl+F` and type; matches are highlighted as you type.
-
-| Key | Action |
-|---|---|
-| `Enter`, `↓`, `→` | Next match |
-| `↑`, `←` | Previous match |
-| `Esc`, `Ctrl+C` | Close search |
-
-A plain query is a **literal, case-insensitive** search. Add a flag prefix followed by `:` to change that:
-
-| Flag | Meaning |
-|---|---|
-| `r` | Treat the query as a regular expression |
-| `l` | Treat the query as literal text (the default; cannot be combined with `r`) |
-| `w` | Match whole words only |
-| `i` | Ignore case |
-
-Once any flag is given, matching becomes case-sensitive unless `i` is included.
-
-```text
-water            literal, case-insensitive
-l:Water          literal, case-sensitive
-r:^search\s      regular expression, case-sensitive
-ri:^search\s     regular expression, case-insensitive
-wi:set           whole word "set", case-insensitive
-```
-
-An invalid regular expression is reported in the status bar.
-
-### Running code and the terminal pane
-
-**`Ctrl+R`** saves the file (if it has unsaved changes) and runs the command configured for its extension. The default for `.cql` is:
-
-```text
-chemql -f $absoluteName
-```
-
-`$absoluteName` is replaced by the shell-quoted absolute path. Set your own with `run-command` in `highlighting.json`; the bundled configuration also runs `.py` files with `python -u` and `.rs` files with `cargo run`. The file must have a name before it can be run.
-
-**`Ctrl+T`** opens a plain terminal without running anything.
-
-| Platform | Behaviour |
-|---|---|
-| Linux, macOS, WSL | A pane opens in the bottom third of the screen running your `$SHELL` (`-i`). `Ctrl+↑` / `Ctrl+↓` resize it. `Ctrl+T`, `Ctrl+Q` or `Esc` closes it and returns to the editor. |
-| Windows Terminal | The command runs in a new split pane beside the editor. Close it by exiting the shell. |
-| Other Windows consoles | The command runs in a separate console window. |
+`Ctrl+F` opens an inline search bar. `Ctrl+H` opens find-and-replace. Both support plain text and regex (`/pattern/` syntax).
 
 ### Syntax highlighting
 
-What is coloured depends on the file:
-
-| File | Highlighting |
-|---|---|
-| `.cql` | Comments (`//`, `#`), strings, numbers (including units such as `25C`, `1atm`), chemical formulas (`H2O`, `NaCl`), operators, delimiters (`{{ }}`, `[[[ ]]]`, brackets), commands, control keywords, word operators (`and`, `like`, `sort`, ...), sources, reaction conditions, field names, Python built-ins, `True`/`False`/`None`, and the name after `enum`/`struct`/`record`/`namespace` |
-| `.py` | Python keywords, built-ins and constants, plus comments, strings, numbers and operators |
-| `cqlpackage.json`, `cqlpackage.toml` | Keys, strings, numbers, booleans, TOML tables and comments |
-| anything else | Comments, strings, numbers, operators and delimiters only |
-
-Highlighting is purely lexical and line-based: it never changes the file. Extensions are matched case-insensitively.
+Highlighting rules live in `highlighting.json` in the ChemQL config directory. The following keyword groups are highlighted: commands (`balance`, `algebra`, `sym`, `react`, `findel`, `findmol`, `findre`, `load`, ...), control flow (`if`, `for`, `while`, `endif`, ...), type keywords (`struct`, `record`, `enum`, ...), and all standard library package names (`fp`, `iter`, `predicates`, `pipeline`, `state`, `events`, `async`, `math`, `text`, `collections`, ...).
 
 ### Inline suggestions
 
-While you type at the **end of a line**, CodecQL shows a grey "ghost" completion. Press `Tab` to accept it. Suggestions are context-aware: they depend on what comes before the cursor on the line (and, for queries, on the most recent `source` command above it).
-
-```text
-se|                              ->  search
-search |                         ->  search elements
-search elements na|              ->  search elements name
-search elements atomic_mass |    ->  search elements atomic_mass >
-search elements phase = |        ->  search elements phase = "Gas"
-```
-
-Suggestions are driven entirely by the `suggestions` rules in `highlighting.json`, so you can change or extend them without touching Python. They are only offered when the cursor is at the end of the line and nothing is selected.
+CodecQL shows completions as you type. `Tab` accepts the highlighted suggestion; `Esc` dismisses it. The engine knows about commands, keywords, variables in scope, and loaded package members.
 
 ### Configuration: `highlighting.json`
 
-CodecQL loads configuration from two places, in this order:
-
-1. `highlighting.json` in the package directory (`chemql edit --main-highlighting` opens it)
-2. `highlighting.json` in the current working directory (`chemql edit --local-highlighting` opens it)
-
-> **Each extension's profile is replaced as a whole.** If the local file defines `".cql"`, it completely replaces the main file's `.cql` profile, including its `run-command` and `suggestions`. Copy what you want to keep.
-
-#### Profile format
-
-The top level maps file extensions to profiles. A leading dot is added if you omit it, and extensions are lower-cased.
-
 ```json
 {
-    ".cql": {
-        "run-command": "chemql -f $absoluteName",
-        "rules": [],
-        "suggestions": []
-    },
-    ".py": {
-        "run-command": "python -u $absoluteName",
-        "rules": []
-    }
+  "keywords": { "color": "cyan" },
+  "strings":  { "color": "green" },
+  "comments": { "color": "bright_black" },
+  "numbers":  { "color": "yellow" }
 }
 ```
-
-| Field | Description |
-|---|---|
-| `run-command` | Command run by `Ctrl+R`. `$absoluteName` is replaced by the quoted path. |
-| `rules` | Highlighting rules (below). |
-| `suggestions` | Suggestion rules (below). |
-
-An older format, where an extension maps directly to a list of rules, is still accepted. Unknown profile fields and duplicate extensions are rejected, and a configuration error is reported when the file is loaded.
-
-#### Highlighting rules
-
-```json
-{
-    "name": "my-keywords",
-    "type": "keywords",
-    "values": ["alpha", "beta"],
-    "style": "keyword"
-}
-```
-
-| Field | Description |
-|---|---|
-| `name` | Non-empty label |
-| `type` | `keywords` or `regex` |
-| `values` | For `keywords`: a non-empty list of words. Matching is case-insensitive |
-| `pattern`, `case_sensitive` | For `regex`: a valid regular expression, and whether it is case-sensitive (default `true`) |
-| `style` | A style string, below |
-
-Rules are checked in order and the first matching keyword wins. A keyword rule takes priority over CodecQL's built-in categories for that extension, so with an empty `rules` list for `.cql` the built-in ChemQL highlighting applies unchanged.
-
-> ⚠️ Currently only `keywords` rules affect how text is drawn. `regex` rules are validated but **not yet applied**.
-
-**Style strings** combine space-separated parts:
-
-| Part | Effect |
-|---|---|
-| `keyword` `command` `operator` `string` `comment` `number` `constant` `type` `source` `condition` `property` `builtin` | A colour from the current theme |
-| `bold` `dim` `italic` `underline` `reverse` `strike` | Text attributes |
-| `#rrggbb` | 24-bit foreground colour |
-| `bg:#rrggbb` | 24-bit background colour |
-
-```json
-"style": "bold #ff8800"
-```
-
-An unknown part is an error, so stick to this list.
-
-#### Example: highlighting a new language
-
-```json
-{
-    ".toml": {
-        "run-command": "cat $absoluteName",
-        "rules": [
-            {"name": "booleans", "type": "keywords", "values": ["true", "false"], "style": "constant"}
-        ]
-    }
-}
-```
-
-### Suggestion rules in depth
-
-A suggestion rule says: *when the text before the cursor looks like this, offer these completions.*
-
-```json
-{
-    "name": "second-word",
-    "pattern": "(?:^|;|\\{\\{)\\s*search\\s+$",
-    "min-prefix": 0,
-    "suggestions": ["elements", "molecules", "reactions"]
-}
-```
-
-| Field | Description |
-|---|---|
-| `name` | Unique, non-empty. Used by `$name$` references |
-| `pattern` | Regular expression, searched **case-insensitively** in the *context* (below) |
-| `suggestions` | Non-empty list of completions |
-| `min-prefix` | Minimum number of characters already typed in the current word before the rule applies (default `0`) |
-
-#### How a rule is chosen
-
-1. The line up to the cursor is split into a **prefix** (the run of non-whitespace characters just before the cursor) and a **context** (everything before that prefix, including whitespace).
-2. Rules are tried **in order**. The **first** rule whose pattern matches the context wins, and no later rule is consulted, even if the winner offers nothing for the current prefix.
-3. From the winner's `suggestions`, the first entry that starts with the prefix (case-insensitively) and is longer than it is chosen. The untyped remainder is shown as ghost text, and `Tab` inserts it.
-
-Practical consequences:
-
-- **Order matters. Put specific rules before general ones.** A broad rule placed early will shadow everything after it.
-- **Anchor with `$`.** To mean "the cursor follows this word", end the pattern with `\s+$`. The context always ends with the whitespace before the prefix.
-- **Prefixes are whitespace-delimited.** In `help{ab`, the prefix is the whole `help{ab`, so completions after punctuation without a space are not possible. Design completions around spaces.
-- **A suggestion may contain spaces.** `"{{ search elements"` is offered once the prefix is `{`, and it is inserted as a whole.
-- **Use `min-prefix: 1` for free-form positions**, so a ghost does not appear (and `Tab` still inserts a tab) before you have typed anything.
-- **Remember JSON escaping.** Every regex backslash is doubled: `\s` is written `"\\s"`.
-
-#### References
-
-| Syntax | In a `pattern` | In a `suggestions` entry |
-|---|---|---|
-| `$rule-name$` | Replaced by an alternation of that rule's suggestions, e.g. `(?:search\|source\|...)` | Replaced by all of that rule's suggestions |
-| `$active-source-fields$` | *(not supported)* | Field names of the active source: the source in the current `search` statement if it names one, otherwise the most recent `source` command above the line. Empty if there is none |
-| `$query-start-options$` | *(not supported)* | The active source's fields, or the three sources when there is no active source |
-| `$query-operators$` | *(not supported)* | `= != > < >= <= like like! likep has and or sort limit count return first last` |
-
-A `$rule-name$` reference must point at a rule defined **earlier** in the list, which also rules out cycles. References are expanded one level: a referenced rule's own `$...$` entries are not expanded further.
-
-#### Reference-only rules
-
-A rule whose pattern is `(?!)` can never match, so it never fires. The bundled configuration uses this to hold named lists, such as all field names or all operators, which later rules splice into their patterns and suggestions:
-
-```json
-{ "name": "operators", "pattern": "(?!)", "min-prefix": 0,
-  "suggestions": ["=", "!=", ">", "<", ">=", "<=", "like", "like!", "likep", "has"] }
-```
-
-A later rule can then recognise "a field name followed by an operator" with `\\s(?:$all-fields$)\\s+(?:$operators$)\\s+$`.
-
-#### Testing a rule
-
-The engine is plain Python, so you can try rules without opening the editor:
-
-```python
-from chemql.highlighting import HighlightProfiles
-
-profiles = HighlightProfiles("highlighting.json")
-line = "search elements atomic_mass "
-suffix = profiles.get_suggestion_suffix("x.cql", line, len(line), previous_lines=[])
-print(line + suffix)          # search elements atomic_mass >
-```
-
-`previous_lines` supplies the lines above, which is how the active `source` is found.
-
-### What the bundled rules complete
-
-The shipped `highlighting.json` defines about 70 rules for `.cql`. In summary:
-
-| Context | Suggests |
-|---|---|
-| Start of a line, or after `;` (after 1 character) | Every ChemQL command and block keyword |
-| After `{{` | Query commands (`search`, `findel`, `findmol`, `findre`, ...) |
-| `search ` | Sources, `first`/`last`/`all`, and the active source's fields |
-| `search SOURCE ` | That source's fields, plus `not`, `sort`, `limit`, `count` |
-| After a field | Operators that suit its type: numeric (`>` `<` `=` ...), text (`like` `=` `has` ...), collection (`has`), boolean (`=` `!=`) |
-| After `not` | Operators, or fields when negating a whole condition |
-| After an operator | Known values for `phase`, `category`, `block`, `state` and `reversible` |
-| After a complete condition | `and`, `or`, `sort`, `limit`, `count`, `return`, `union`, `intersection` |
-| After `and`, `or`, `not`, `(` | Fields |
-| After `sort`, `limit` | Fields, `asc`/`desc`, then `limit`/`count`/`return`; common limits |
-| After `return` | Fields |
-| After `union` / `intersection` | `search elements` / `molecules` / `reactions` |
-| `findel`, `findmol`, `findre` | `return`, then that source's fields |
-| `balance` | `+`, `->`, `<->` as appropriate |
-| `set`, `add`, `remove` | Settings, `catalyst`, common temperature, pressure and catalyst values |
-| `source`, `list`, `dump`, `help`, `load`, `install` | Their arguments, including standard-library modules and built-in names |
-| `let` | `=`, then query, built-in and constant starters |
-| `public`, `private`, `static`, `struct`, `record` | Declaration keywords, `from` |
-| `for` | `in`, then `range(` or a query |
-
-Value suggestions for `phase`, `category` and `block` reflect the standard periodic-table dataset. If your data uses different spellings, adjust the `value-...` rules.
-
-### Colours: `colors.json`
-
-CodecQL reads its theme from `colors.json` next to `codecql.py`. If the file is missing, a built-in palette is used.
-
-```json
-{
-    "syntax": {
-        "comment":   {"ansi256": 244},
-        "string":    {"ansi256": 114},
-        "number":    {"ansi256": 179},
-        "formula":   {"ansi256": 117},
-        "operator":  {"ansi256": 213},
-        "delimiter": {"ansi256": 250},
-        "command":   {"ansi256": 81},
-        "keyword":   {"ansi256": 141},
-        "constant":  {"ansi256": 215},
-        "type":      {"ansi256": 150},
-        "source":    {"ansi256": 110},
-        "condition": {"ansi256": 180},
-        "property":  {"ansi256": 116},
-        "builtin":   {"ansi256": 222}
-    },
-    "ui": {
-        "line_numbers":      {"ansi256": 244},
-        "status_background": {"ansi256": 24, "channel": "background"},
-        "status_foreground": {"ansi256": 255}
-    }
-}
-```
-
-Each entry needs an `ansi256` number from 0 to 255, and an optional `channel` of `foreground` (default) or `background`. If you provide the file, include **every** category shown above.
 
 ### CodecQL known limitations
 
-- Files are saved with `\n` line endings and **no trailing newline**.
-- Inline suggestions appear only when the cursor is at the end of the line.
-- `regex` highlighting rules are validated but **not yet applied**.
-- Auto-dedent applies only after `endnamespace`.
-- One file per session: there are no tabs or split editors.
-- Tabs are drawn four columns wide.
+- No LSP or external formatter integration
+- Terminal emulator must support 256 colors or true color for best results
+- Very large files (> 50 000 lines) may be slow to load
+
+---
 
 ## CodecQLX — the desktop editor
 
-**CodecQLX** is the Tkinter desktop editor for ChemQL. It complements the
-terminal-based CodecQL with a multi-file workspace, graphical diagnostics,
-ChemQL-aware tools, and configurable themes.
+CodecQLX is the cross-platform GUI editor for ChemQL, wrapping CodecQL in a native window with a menu bar, file tabs, and an integrated terminal.
 
 ### Starting CodecQLX
 
 ```bash
-codecqlx FILE_OR_FOLDER ...
-python -m chemql.codecqlx FILE_OR_FOLDER ...
-codecqlx --version
+chemql gui                      # launch the GUI
+chemql gui script.cql           # open a file
 ```
-
-If the `codecqlx` command is unavailable or fails to start, use
-`python -m chemql.codecqlx` with the same arguments:
-
-```bash
-python -m chemql.codecqlx FILE_OR_FOLDER ...
-python -m chemql.codecqlx --version
-```
-
-Paths are optional. A new empty file is opened when no path is supplied;
-files and folders passed on the command line are opened in the editor. The
-`codecqlx` command is installed with `chemql-python`.
-
-CodecQLX uses Python's standard-library Tkinter GUI toolkit. On Linux, install
-the platform Tk package if it is not already available (for example,
-`python3-tk` on Debian/Ubuntu). The optional ChemQL panels are disabled when
-the `chemql` package cannot be imported.
 
 ### Features
 
-- Syntax highlighting and context-aware autocomplete for `.cql` files
-- Hoverable diagnostics, gutter markers, a Problems panel, and an overview ruler
-- File tree sidebar, recent files, and multiple editor tabs
-- Pillow-backed, scrollable previews for image files
-- Automatic hex-editor view for binary files; edit byte values and save with
-  `Ctrl+S` (file length is kept fixed; offsets and ASCII are reference columns)
-- Side-by-side editor panes for working with different files
-- Query Console that executes ChemQL in-process and displays table or card results
-- Interactive Periodic Table lookup
-- Balance Equation panel
-- Find and replace, bookmarks, zoom controls, and run-file/run-selection actions
-- Dark and light themes across the editor, file tree, menus, and panels, plus
-  font settings, autocomplete/minimap toggles, and per-token color preferences
-
-When enabled, CodecQLX prefers an installed programming font with ligature
-support (such as Fira Code, JetBrains Mono, or Cascadia Code) over its default
-monospace font. Install a ligature font on your system; the native Tk text
-renderer and font must support shaping for ligature glyphs to appear. A custom
-font family selected in **Preferences > General** is kept as-is.
-
-Use **View** to toggle the file tree, Chemistry panel, and bottom panels.
-Enable **View > Split Editor**, then choose **File > Open File in Other Pane**
-to work with a second file side by side. Close all tabs in the second pane
-before turning split view off.
-CodecQLX stores its preferences in `.codecql_gui/settings.json` under the
-user profile (`%APPDATA%` on Windows).
+- Syntax-highlighted editor (uses the same `highlighting.json` as CodecQL)
+- File tabs; reopen recent files from **File → Recent**
+- Integrated terminal; runs `chemql` automatically
+- Split-pane output view
+- Settings dialog for font size, theme, and auto-save interval
+- **Run** toolbar button, also bound to `F5`
 
 ### Keyboard shortcuts
 
-| Key | Action |
+| Shortcut | Action |
 |---|---|
-| `Ctrl+N` / `Ctrl+O` | New file / open file |
-| `Ctrl+Shift+O` | Open folder |
-| `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
+| `Ctrl+N` | New file |
+| `Ctrl+O` | Open |
+| `Ctrl+S` | Save |
+| `Ctrl+Shift+S` | Save as |
 | `Ctrl+W` | Close tab |
-| `Ctrl+F` | Find and replace |
-| `Ctrl+R` / `Ctrl+Shift+R` | Run file / run selection |
-| `Tab` / `Enter` | Accept the selected autocomplete suggestion |
-| `Up` / `Down` / `Esc` | Navigate or dismiss autocomplete |
-| `Ctrl+F2` / `F2` / `Shift+F2` | Toggle / next / previous bookmark |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
-
-Click the `×` at the right side of any editor tab to close that tab. Unsaved
-changes still prompt before the tab is closed.
+| `F5` | Run |
+| `Ctrl+F` | Find |
+| `Ctrl+H` | Replace |
 
 ---
 
 ## Standard library
 
-Load with `load <pkg>`; call as `<pkg>::name{…}`.
+Load with `load <pkg>`; call as `<pkg>::name{...}`. Use `help{stdlib}` to list all packages, `help{fp}` for a category, and `help{fp::map}` for a single function.
+
+### Core packages
 
 | Package | Purpose |
 |---|---|
 | `math` | Constants, trigonometry, logarithms, number theory |
-| `math::statistics` | Mean, median, mode, variance, standard deviation, quantiles |
+| `math::statistics` | Mean, median, mode, variance, std dev, quantiles |
+| `math::calculus` | Numerical differentiation and integration |
+| `math::probability` | Combinatorics and distributions |
+| `math::linalg` | Vectors, matrices, norms |
+| `math::inference` | Hypothesis tests, confidence intervals |
 | `text` | String transforms, splitting/joining, regex helpers |
-| `collections` | Uniqueness, flattening, pairing, frequency counts, product |
+| `collections` | Uniqueness, flattening, pairing, frequency counts |
+| `sequences` | Slicing, windowing, zipping |
+| `maps` | Dict merging, inversion, filtering |
+| `tables` | Tabular data manipulation |
 | `datetime` | Dates, timestamps, local/UTC time, date arithmetic |
 | `json` | JSON encode/decode helpers |
 | `random` | Pseudo-random numbers and sequence sampling |
@@ -1146,17 +761,319 @@ Load with `load <pkg>`; call as `<pkg>::name{…}`.
 | `fractions` | Exact rational numbers and fraction arithmetic |
 | `pathlib` | Path inspection and UTF-8 text file operations |
 
-`help{stdlib}` lists them; `help{math}` and `help{math::sqrt}` document each.
+### `fp` — Functional programming
+
+Requires `fn{...}`. Load with `load fp`.
+
+```chemql
+load fp
+
+// Transform
+fp::map{fn{x -> x * 2}, [1, 2, 3]}              // [2, 4, 6]
+fp::filter{fn{x -> x > 2}, [1, 2, 3, 4]}        // [3, 4]
+fp::reject{fn{x -> x > 2}, [1, 2, 3, 4]}        // [1, 2]
+fp::flat_map{fn{x -> [x, x*2]}, [1, 2, 3]}      // [1, 2, 2, 4, 3, 6]
+fp::zip_with{fn{a, b -> a + b}, [1,2,3], [4,5,6]}
+fp::zip_into{fn{a, b -> a * b}, [[1,2,3],[4,5,6]]}
+fp::apply_map{fn{a, b -> a + b}, [[1,4],[2,5],[3,6]]}
+
+// Accumulate
+fp::reduce{fn{a, b -> a + b}, [1, 2, 3, 4]}     // 10
+fp::scan{fn{a, b -> a + b}, [1, 2, 3, 4]}       // [1, 3, 6, 10]
+
+// Group and count
+fp::group_by{fn{x -> x % 2}, [1, 2, 3, 4, 5]}  // {"1":[1,3,5],"0":[2,4]}
+fp::count_by{fn{x -> x % 2}, [1, 2, 3, 4, 5]}
+fp::partition{fn{x -> x > 2}, [1, 2, 3, 4]}    // [[3,4],[1,2]]
+
+// Search
+fp::find{fn{x -> x > 3}, [1, 2, 3, 4, 5]}      // 4
+fp::find_index{fn{x -> x > 3}, [1, 2, 3, 4, 5]}
+fp::sort_by{fn{x -> -x}, [3, 1, 4, 1, 5]}      // [5,4,3,1,1]
+fp::min_by{fn{x -> abs(x)}, [-5, 3, -1, 4]}    // -1
+fp::max_by{fn{x -> abs(x)}, [-5, 3, -1, 4]}    // -5
+
+// Test
+fp::all{fn{x -> x > 0}, [1, 2, 3]}             // True
+fp::any{fn{x -> x > 4}, [1, 2, 3, 4, 5]}
+fp::none{fn{x -> x > 10}, [1, 2, 3]}
+fp::take_while{fn{x -> x < 4}, [1, 2, 3, 4, 5]}
+fp::drop_while{fn{x -> x < 3}, [1, 2, 3, 4, 5]}
+
+// Sequence building
+fp::iterate{fn{x -> x * 2}, 1, 5}               // [1, 2, 4, 8, 16]
+fp::pipe{3, [fn{x -> x+1}, fn{x -> x*2}]}       // 8
+
+// Combinators
+let double_then_inc = fp::compose{fn{x -> x+1}, fn{x -> x*2}}
+double_then_inc{3}                               // 7
+
+let fast_sq = fp::memoize{fn{x -> x * x}}
+fast_sq{7}                                       // 49 (cached across calls)
+
+let flip_sub = fp::flip{fn{a, b -> a - b}}
+flip_sub{10, 3}                                  // -7  (arguments reversed)
+
+let const42 = fp::constantly{42}
+const42{1, 2, 3}                                 // 42  (ignores its arguments)
+
+fp::identity{99}                                 // 99
+fp::apply{fn{a, b, c -> a+b+c}, [1, 2, 3]}     // 6
+fp::juxt{[fn{x->x+1}, fn{x->x*2}], 3}          // [4, 6]
+fp::each{fn{x -> print(x)}, [1, 2, 3]}
+```
+
+### `iter` — Iteration
+
+Lazy-style iteration; all output is a plain list. Load with `load iter`.
+
+```chemql
+load iter
+
+// Generating sequences
+iter::generate{fn{x -> x*2}, 1, 6}              // [1, 2, 4, 8, 16, 32]
+iter::generate_while{fn{x -> x*2}, 1, fn{x -> x < 50}}
+iter::tabulate{fn{i -> i*i}, 5}                 // [0, 1, 4, 9, 16]
+iter::unfold{fn{n -> [n, n+1] if n < 5 else None}, 0, 10}
+iter::cycle{[1, 2, 3], 7}                       // [1,2,3,1,2,3,1]
+iter::apply_n{fn{x -> x+1}, 0, 5}              // 5
+
+// Reshaping
+iter::enumerate_list{["a","b","c"]}              // [[0,"a"],[1,"b"],[2,"c"]]
+iter::zip_map{["a","b","c"], [1,2,3]}            // {"a":1,"b":2,"c":3}
+iter::chain{[[1,2],[3,4],[5]]}                   // [1,2,3,4,5]
+iter::distinct_by{fn{x -> x % 3}, [1,2,3,4,5,6]}
+iter::split_by{fn{x -> x == 0}, [1,2,0,3,4,0,5]}
+
+// Windowed operations
+iter::window_map{fn{w -> w[0]+w[1]}, [1,2,3,4], 2}
+iter::sliding_reduce{fn{a,b -> a+b}, [1,2,3,4,5], 3}
+iter::batch_map{fn{b -> sum(b)}, [1,2,3,4,5,6], 2}
+
+// Compression
+iter::run_length{[1,1,2,3,3,3]}                 // [[1,2],[2,1],[3,3]]
+iter::run_length_decode{[[1,2],[2,1],[3,3]]}     // [1,1,2,3,3,3]
+
+// Side effects without changing values
+iter::tee{fn{x -> print(x)}, [1,2,3]}
+```
+
+### `predicates` — Predicate combinators
+
+Build reusable filter functions that compose cleanly. Load with `load predicates`.
+
+```chemql
+load predicates
+load fp
+
+// Comparison predicates
+fp::filter{predicates::greater_than{3}, [1, 2, 3, 4, 5]}
+fp::filter{predicates::less_than{3}, [1, 2, 3, 4, 5]}
+fp::filter{predicates::between{2, 4}, [1, 2, 3, 4, 5]}
+fp::filter{predicates::equals{3}, [1, 2, 3, 4, 5]}
+
+// String predicates
+fp::filter{predicates::has_prefix{"he"}, ["hello","world","hey"]}
+fp::filter{predicates::has_suffix{".py"}, ["foo.py","bar.js"]}
+fp::filter{predicates::contains{"ell"}, ["hello","world"]}
+fp::filter{predicates::matches{"[0-9]+"}, ["abc","123","4x"]}
+
+// Collection predicates
+fp::filter{predicates::is_in{[1, 3, 5]}, [1, 2, 3, 4, 5]}
+fp::filter{predicates::not_in{[1, 3, 5]}, [1, 2, 3, 4, 5]}
+fp::filter{predicates::length_at_least{3}, ["a","ab","abc","abcd"]}
+fp::filter{predicates::has_key{"name"}, [{"name":"Bob"},{"age":5}]}
+
+// Dict field predicates
+fp::filter{predicates::key_satisfies{"age", predicates::greater_than{18}},
+           [{"age":15},{"age":25},{"age":30}]}
+
+// Type predicates
+fp::filter{predicates::is_type{"int"}, [1, "a", 2.0, True]}
+fp::filter{predicates::is_not_none{}, [1, None, 2, None, 3]}
+
+// Logical combinators
+let adult = predicates::greater_or_equal{18}
+let teen  = predicates::between{13, 17}
+let minor = predicates::not_pred{adult}
+let teenager_or_older = predicates::or_pred{teen, adult}
+let all_checks = predicates::all_pred{[predicates::greater_than{0}, predicates::less_than{100}]}
+
+fp::filter{minor, [10, 15, 18, 25]}
+fp::filter{all_checks, [-1, 0, 50, 100, 101]}
+```
+
+All builders: `equals`, `not_equals`, `greater_than`, `greater_or_equal`, `less_than`, `less_or_equal`, `between`, `is_in`, `not_in`, `has_prefix`, `has_suffix`, `contains`, `matches`, `is_type`, `is_none`, `is_not_none`, `is_truthy`, `is_falsy`, `has_key`, `length_equals`, `length_at_least`, `length_at_most`, `not_pred`, `and_pred`, `or_pred`, `all_pred`, `any_pred`, `key_satisfies`.
+
+### `pipeline` — Data pipelines
+
+Build and run named multi-step transformations. Load with `load pipeline`.
+
+```chemql
+load pipeline
+
+// Define steps: pipeline::step{name, fn}
+let clean   = pipeline::step{"strip",   fn{s -> s.strip()}}
+let upper   = pipeline::step{"upper",   fn{s -> s.upper()}}
+let exclaim = pipeline::step{"exclaim", fn{s -> s+"!"}}
+let steps   = [clean, upper, exclaim]
+
+// Run
+pipeline::run{steps, "  hello  "}              // "HELLO!"
+pipeline::run_each{steps, ["  hi  "," world "]}
+pipeline::run_traced{steps, "  hello  "}       // {result, trace:[{step,output},...]}
+
+// Build up pipelines
+let steps2 = pipeline::append_step{steps, "length", fn{s -> len(s)}}
+let steps3 = pipeline::prepend_step{steps, "lower", fn{s -> s.lower()}}
+let all    = pipeline::concat_pipelines{steps, steps2}
+pipeline::step_names{steps}                    // ["strip","upper","exclaim"]
+
+// Branching and looping
+pipeline::run_conditional{fn{x -> x > 0}, positive_steps, negative_steps, value}
+pipeline::run_while{fn{x -> x < 100}, steps, 1}
+pipeline::run_until{fn{x -> x > 1000}, steps, 1}
+
+// Same data through several pipelines at once
+pipeline::run_parallel{[steps, steps2], "  hello  "}
+```
+
+`run_traced` returns `{result, trace}` where `trace` is a list of `{step, output}` dicts, one per step. If a step raises an error it records `{step, error}` and stops.
+
+### `state` — Mutable state
+
+Atoms (single values) and stores (key-value dicts), both thread-safe, with optional validators and change watchers. Load with `load state`.
+
+```chemql
+load state
+
+// Atom — a single mutable value
+let counter = state::atom{0}
+state::deref{counter}                           // 0
+state::swap{counter, fn{x -> x + 1}}           // 1
+state::swap{counter, fn{x -> x + 1}}           // 2
+state::reset_atom{counter, 10}                 // 10
+state::deref{counter}                           // 10
+
+// Validator — new value must satisfy the predicate
+let positive = state::atom{0, fn{x -> x >= 0}}
+state::reset_atom{positive, 5}                 // 5
+state::reset_atom{positive, -1}                // Error: failed validator
+
+// Watch for changes
+state::watch{counter, fn{old, new -> print("changed: "old" -> "new)}}
+state::unwatch{counter, handler}
+
+// Store — key-value dictionary
+let init = {"host": "localhost", "port": 8080}
+let cfg = state::store{init}
+state::store_get{cfg, "host"}                  // "localhost"
+state::store_set{cfg, "debug", True}
+state::store_update{cfg, {"port": 9000, "timeout": 30}}
+state::store_delete{cfg, "debug"}
+state::store_all{cfg}                          // full snapshot as a dict
+
+// Computed value derived from several atoms (call to recompute)
+let x = state::atom{3}
+let y = state::atom{4}
+state::computed{fn{a, b -> a + b}, [x, y]}    // 7
+```
+
+> **Note on dict literals:** pass the initial dict for a store through a variable — `let d = {...}` then `state::store{d}` — rather than `state::store{{"key": "val"}}`, which triggers ChemQL's template syntax.
+
+### `events` — Event bus
+
+In-process publish/subscribe. Load with `load events`.
+
+```chemql
+load events
+load state
+
+let last_temp = state::atom{None}
+
+// Subscribe
+events::subscribe{"temperature.changed", fn{t -> state::reset_atom{last_temp, t}}}
+
+// One-shot handler
+events::once{"startup", fn{data -> print("started: "data)}}
+
+// Publish
+events::publish{"temperature.changed", 42.5}
+state::deref{last_temp}                        // 42.5
+
+// Batch publish: each item is [event] or [event, data]
+events::publish_many{[["a.fired"], ["b.fired", 99]]}
+
+// Inspect
+events::subscribers{"temperature.changed"}    // 1
+events::log{10}                               // last 10 events [{event, data}]
+events::clear_log{}
+events::unsubscribe{"temperature.changed"}    // remove all handlers for event
+events::unsubscribe{"temperature.changed", handler}  // remove one handler
+events::reset{}                               // clear everything
+```
+
+### `async` — Concurrent execution
+
+Runs functions in a thread pool. All functions must be zero-argument (`fn{-> expr}`) for `run_all` and `race`; `parallel_map` and `parallel_filter` supply the argument automatically. Load with `load async`.
+
+```chemql
+load async
+
+// Parallel map and filter
+async::parallel_map{fn{x -> x * 2}, [1, 2, 3, 4]}           // [2, 4, 6, 8]
+async::parallel_filter{fn{x -> x % 2 == 0}, [1,2,3,4,5,6]}  // [2,4,6]
+async::parallel_all{fn{x -> x > 0}, [1, 2, 3]}
+async::parallel_any{fn{x -> x > 4}, [1, 2, 3, 4, 5]}
+
+// Run several tasks at once
+async::run_all{[fn{-> fetch_a{}}, fn{-> fetch_b{}}, fn{-> fetch_c{}}]}
+
+// Race to the first result
+async::race{[fn{-> slow_a{}}, fn{-> fast_b{}}]}
+
+// Timeout guard
+async::with_timeout{fn{-> long_task{}}, 5.0}
+
+// Measure elapsed time
+let result = async::timed{fn{-> heavy_computation{}}}
+result[0]                                      // return value
+result[1]                                      // elapsed seconds
+
+// Map with index exposed
+async::parallel_map_indexed{fn{i, x -> str{i}+": "+str{x}}, ["a","b","c"]}
+```
 
 ---
 
 ## Built-in functions
 
-General: `abs round min max sum len type str int float bool upper lower contains replace split join first last unique sort reversed read_text read_lines read_json read_csv write_text write_csv write_json file_exists list_files help`
+### General
 
-Chemistry: `element count_atoms molar_mass empirical_formula`
+`abs round min max sum len type str int float bool upper lower contains replace split join first last unique sort reversed`
 
-`help` with a topic is documented from `_BUILTIN_HELP`.
+### File I/O
+
+`read_text read_lines read_json read_csv write_text write_csv write_json file_exists list_files`
+
+### Chemistry
+
+`element count_atoms molar_mass empirical_formula`
+
+### Symbolic algebra (brace-call form)
+
+`sym_eval sym_diff sym_integrate sym_solve sym_factor sym_table sym_let sym_define sym_set sym_vars sym_reset`
+
+### Help
+
+```chemql
+help{}                // overview by category
+help{fp}              // all fp functions
+help{fp::map}         // one function
+help{algebra}         // algebra command reference
+help{stdlib}          // all packages
+help{struct}          // type system
+```
 
 ---
 
@@ -1182,15 +1099,15 @@ Package layout:
 ~/.chemql/packages/<name>/<version>/
 ```
 
+---
+
 ## License and attribution
 
 [MIT License](https://github.com/rakibulofficial1017/ChemQL/blob/main/LICENSE)
 
-Created by [Mohammad Rakibul Islam](https://github.com/rakibulofficial1017).
+Created by [Mohammad Rakibul Islam](https://github.com/rakibulofficial1017).  
 Source code: [rakibulofficial1017/ChemQL](https://github.com/rakibulofficial1017/ChemQL).
 
-------------------------------------------------------------------------
+---
 
-For the command reference that matches your installed build, type `help`
-inside ChemQL. Use `list all` to inspect fields available in your
-bundled datasets.
+For the command reference that matches your installed build, type `help` inside ChemQL.

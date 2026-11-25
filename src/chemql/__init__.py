@@ -104,7 +104,7 @@ __all__ = [
     "__version__"
 ]
 
-__version__ = "1.7.2"
+__version__ = "1.8.1"
 
 # Persistent preprocessor/function state for the current ChemQL session.
 DEFINITIONS = {}
@@ -526,6 +526,40 @@ def run_spreadsheet_gui(source=None, theme="light"):
     return open_dashboard(source, theme)
 
 
+# ── 3-D visualizations ──────────────────────────────────────────────────────
+
+def scatter3d(points, title="3D Scatter"):
+    """Open an interactive 3-D scatter plot in the browser.
+    ``points`` is a list of [x, y, z] triples."""
+    _sandbox_require("scatter3d")
+    from .data_analysis.visualization.plot3d import scatter3d as _s3d
+    _s3d(points, title=str(title))
+
+
+def line3d(points_or_series, title="3D Line"):
+    """Open an interactive 3-D line chart in the browser.
+    Pass a list of [x, y, z] triples, or a dict of {name: [[x,y,z], ...]}."""
+    _sandbox_require("line3d")
+    from .data_analysis.visualization.plot3d import line3d as _l3d
+    _l3d(points_or_series, title=str(title))
+
+
+def surface3d(z_matrix, title="3D Surface"):
+    """Open an interactive 3-D surface plot in the browser.
+    ``z_matrix[row][col]`` is the height at that grid cell."""
+    _sandbox_require("surface3d")
+    from .data_analysis.visualization.plot3d import surface3d as _sf3d
+    _sf3d(z_matrix, title=str(title))
+
+
+def bar3d(z_matrix, title="3D Bar Chart", bar_width=0.7):
+    """Open an interactive 3-D bar chart in the browser.
+    ``z_matrix[row][col]`` is the bar height at that grid position."""
+    _sandbox_require("bar3d")
+    from .data_analysis.visualization.plot3d import bar3d as _b3d
+    _b3d(z_matrix, title=str(title), bar_width=float(bar_width))
+
+
 # name: (callable, minimum positional arguments, maximum positional arguments)
 # Built-ins are native Python-backed operations; user-defined ChemQL functions
 # retain precedence when a name is defined in FUNCTIONS.
@@ -589,6 +623,10 @@ BUILTIN_FUNCTIONS = {
     "show_heat_map": (show_heat_map, 1, 4),
     "show_candlestick_chart": (show_candlestick_chart, 1, 3),
     "run_spreadsheet_gui": (run_spreadsheet_gui, 0, 2),
+    "scatter3d": (scatter3d, 1, 2),
+    "line3d": (line3d, 1, 2),
+    "surface3d": (surface3d, 1, 2),
+    "bar3d": (bar3d, 1, 3),
     "sym_eval": (_algebra.sym_eval, 1, 2),
     "sym_diff": (_algebra.sym_diff, 1, 3),
     "sym_integrate": (_algebra.sym_integrate, 1, 4),
@@ -657,6 +695,10 @@ _BUILTIN_HELP = {
     "show_heat_map": ("Data Analysis", "show_heat_map{matrix, row_labels?, column_labels?, theme?}", "Open an interactive heat map window.", ['show_heat_map{[[1, 2], [3, 4]], ["N", "S"], ["Q1", "Q2"]}']),
     "show_candlestick_chart": ("Data Analysis", "show_candlestick_chart{ohlc, labels?, theme?}", "Open an interactive OHLC candlestick window.", ['show_candlestick_chart{[(10, 13, 9, 12)], ["Mon"]}']),
     "run_spreadsheet_gui": ("Data Analysis", "run_spreadsheet_gui{spreadsheet?, theme?}", "Open the spreadsheet visualization dashboard for a Spreadsheet or DataFrame.", ['run_spreadsheet_gui{sheet}']),
+    "scatter3d": ("3D Visualization", "scatter3d{points, title?}", "Open an interactive 3-D scatter plot in the browser. points is a list of [x,y,z] triples. Drag to rotate, scroll to zoom, right-drag to pan. Points are coloured by height using a blue-to-red scale.", ['scatter3d{[[0,0,0],[1,2,1],[2,1,3]], title="My 3D Scatter"}']),
+    "line3d": ("3D Visualization", "line3d{points_or_series, title?}", "Open an interactive 3-D line chart. Pass a list of [x,y,z] triples for one curve, or a dict {name: [[x,y,z],...]} for multiple named series.", ['line3d{[[0,0,0],[1,1,1],[2,0,2]]}']),
+    "surface3d": ("3D Visualization", "surface3d{z_matrix, title?}", "Open an interactive 3-D surface plot. z_matrix[row][col] is the height. The surface is shaded using a colour scale; a semi-transparent wireframe overlay shows the grid.", ['surface3d{[[0,1,0],[1,2,1],[0,1,0]]}']),
+    "bar3d": ("3D Visualization", "bar3d{z_matrix, title?, bar_width?}", "Open an interactive 3-D bar chart. z_matrix[row][col] is the bar height at that grid position. Bars are coloured by height.", ['bar3d{[[1,2,3],[4,5,6],[7,8,9]]}']),
     "quantity": ("Units", "quantity{value, unit?}", "Make a quantity from a number and a unit, or from text such as \"5 mol/L\". You can also write quantities directly: 5 mol, 25 °C, 1.5 atm.", ['quantity{5, "mol"}', 'quantity{"9.81 m/s^2"}']),
     "to": ("Units", "to{quantity, unit}", "Convert a quantity to another unit of the same kind. Incompatible units raise an error.", ['to{1 atm, "kPa"}  # 101.325 kPa', 'to{25 °C, "K"}  # 298.15 K']),
     "magnitude": ("Units", "magnitude{quantity, unit?}", "The plain number of a quantity, optionally after converting to a unit. Use it to pass a quantity to functions that expect numbers.", ['magnitude{2 mol/L, "mmol/L"}  # 2000']),
@@ -710,6 +752,36 @@ _HELP_TOPICS = {
         "See help{fp} for details on every function.",
         "Related packages: iter (iteration), predicates (filter builders), pipeline (named steps).",
     ]),
+    "set_theory": ("Set Theory in the Algebra Engine", [
+        "Use inside `algebra` / `sym` commands.  See help{algebra_sets} for the full reference.",
+        "algebra 3 \\in \\mathbb{Z}             # True",
+        "algebra 0.5 \\in \\mathbb{Z}           # False",
+        "algebra \\pi \\in \\mathbb{R}           # True",
+        "algebra 7 \\in \\mathbb{P}             # True  (prime numbers)",
+        "algebra 2 \\in \\{1,2,3\\}             # True  (explicit set)",
+        "algebra \\{1,2,3\\} \\cup \\{3,4,5\\}    # {1, 2, 3, 4, 5}",
+        "algebra \\{1,2,3\\} \\cap \\{2,3,4\\}    # {2, 3}",
+        "algebra \\{1,2,3\\} \\setminus \\{2\\}   # {1, 3}",
+        "algebra \\{1,2\\} \\subset \\{1,2,3\\}   # True",
+        "algebra \\forall x \\in \\{1,2,3\\}: x > 0  # True",
+        "algebra \\exists x \\in \\{1,4,9\\}: x > 5  # True",
+        "Supported sets: \\mathbb{N} \\mathbb{Z} \\mathbb{Z+} \\mathbb{Z-} \\mathbb{Q} \\mathbb{R} \\mathbb{C} \\mathbb{P}",
+        "Supported ops:  \\in \\notin \\cup \\cap \\setminus \\triangle \\subset \\subseteq \\supset \\supseteq",
+    ]),
+    "sets": ("Set Theory in the Algebra Engine", [
+        "Alias for set_theory.  See help{set_theory} or help{algebra_sets}.",
+    ]),
+    "3d": ("3-D Visualization", [
+        "scatter3d{points, title?}  — interactive 3-D scatter  (points = [[x,y,z], ...])",
+        "line3d{points_or_series, title?} — 3-D polyline or multiple named series",
+        "surface3d{z_matrix, title?} — 3-D surface from a 2-D grid of heights",
+        "bar3d{z_matrix, title?, bar_width?} — 3-D bar chart from a 2-D grid of heights",
+        "All charts open in your browser. Drag to rotate, scroll to zoom, right-drag to pan.",
+        "Colour scale: blue (low) → cyan → green → yellow → red (high).",
+        "Example: scatter3d{[[0,0,0],[1,1,1],[2,0,2]]}",
+        "Example: surface3d{[[i*j for j in range(5)] for i in range(5)]}",
+        "See help{3d_visualization} for more.",
+    ]),
     "syntax": ("ChemQL Syntax", ["Function calls use braces: `name{arg1, arg2}`.", "Quote text containing spaces: `upper{\"hello world\"}`.", "Separate arguments with commas, not spaces.", "Python statements/expressions can be embedded in `[ ... ]`.", "Multiline Python uses `[[[ ... ]]]`; embedded queries use `{{ ... }}`.", "Enums use `enum Name [from Base]`, member declarations, and `endenum`; omitted values are generated automatically.", "Structs and records may use `from Base`; structs inherit from structs, records, or Python classes, while records inherit only from records.", "Definitions are defined like `define MAX 9` and used like `@MAX * 2`, which returns 18", "Macros are defined like define Macro{} with the body text under it and ended by `enddefine` and called like @Macro{}"]),
     "errors": ("ChemQL Error Signals", ["SyntaxError — the input could not be parsed as valid syntax.", "TooFewArguments — a function received fewer arguments than required.", "TooManyArguments — a function received more arguments than allowed.", "InvalidArgumentType — an argument has an unsupported type.", "InvalidArgumentValue — an argument's value is invalid.", "FileReadError — reading a file failed.", "FileWriteError — writing a file failed.", "NameError — a name or function is unknown.", "PermissionError — a private namespace function was called externally."]),
     "files": ("File Functions", ["read_text{path, encoding?}", "read_lines{path, encoding?}", "read_csv{path, delimiter?, encoding?, header?}", "read_json{path, encoding?}", "write_text{path, content, encoding?}", "write_csv{path, rows, delimiter?, encoding?}", "write_json{path, value, encoding?, indent?}", "file_exists{path}", "list_files{directory?, pattern?}"]),
@@ -728,6 +800,7 @@ _HELP_TOPICS = {
     ]),
     "chemistry": ("Chemistry Functions", ["molar_mass{formula}", "count_atoms{formula, element_symbol}", "empirical_formula{formula}", "element{symbol, field?}"]),
     "data_analysis": ("Data Analysis Tools", [
+        "── Terminal charts (draw_* return a text string) ──────────────────────",
         "draw_bar_chart{values, labels?}",
         "draw_line_chart{values, labels?}",
         "draw_area_chart{values, labels?}",
@@ -737,6 +810,7 @@ _HELP_TOPICS = {
         "draw_box_plot{values}",
         "draw_heat_map{matrix, row_labels?, column_labels?}",
         "draw_candlestick_chart{ohlc, labels?}",
+        "── Interactive browser charts (show_* open in a window) ───────────────",
         "show_bar_chart{values, labels?, theme?}",
         "show_line_chart{values, labels?, theme?}",
         "show_area_chart{values, labels?, theme?}",
@@ -747,6 +821,13 @@ _HELP_TOPICS = {
         "show_heat_map{matrix, row_labels?, column_labels?, theme?}",
         "show_candlestick_chart{ohlc, labels?, theme?}",
         "run_spreadsheet_gui{spreadsheet?, theme?}",
+        "── 3-D interactive charts (open in the browser with three.js) ─────────",
+        "scatter3d{points, title?}       — 3-D scatter plot  (points = [[x,y,z], ...])",
+        "line3d{points_or_series, title?}— 3-D polyline or multi-series lines",
+        "surface3d{z_matrix, title?}     — 3-D surface from a grid of heights",
+        "bar3d{z_matrix, title?, bar_width?} — 3-D bar chart from a grid of heights",
+        "Controls: drag to rotate · scroll to zoom · right-drag to pan",
+        "── Spreadsheets ───────────────────────────────────────────────────────",
         "Spreadsheet, Vector, and every chart class are available inside Python code blocks.",
         "Example: let sheet = Spreadsheet{3, 2}",
     ]),
@@ -875,6 +956,44 @@ _STDLIB_HELP = {
             "half_life_remaining{initial, half_life, elapsed} — Amount left after some time (half_life and elapsed need time units).",
             "reaction_rate{concentration_change, time_change} — Average rate of change in mol/(L*s).",
             "Example: quantities::ideal_gas_pressure{1 mol, 273.15 K, 22.414 L}  # about 101.3 kPa",
+        ],
+    ),
+    "3d_visualization": (
+        "Interactive 3-D charts rendered with three.js in your browser. No extra dependencies — only the standard library is used server-side.",
+        [
+            "scatter3d{points, title?} — 3-D scatter plot.  points = [[x,y,z], ...]",
+            "line3d{points_or_series, title?} — 3-D polyline or multiple named series ({name: [[x,y,z],...]}).",
+            "surface3d{z_matrix, title?} — 3-D surface.  z_matrix[row][col] = height.",
+            "bar3d{z_matrix, title?, bar_width?} — 3-D bar chart.  z_matrix[row][col] = bar height.",
+            "Controls: left-drag to rotate · scroll to zoom · right-drag to pan.",
+            "Colour scale runs blue (low) → cyan → green → yellow → red (high).",
+            "An AxesHelper and grid are always shown; each axis is 1 unit long.",
+            "Example: scatter3d{[[0,0,0],[1,2,1],[2,1,3]]}",
+            "Example: surface3d{[[i*j for j in range(5)] for i in range(5)]}",
+            "Example: line3d{{'sin': [[x/10, math.sin(x/10), 0] for x in range(63)]}}",
+        ],
+    ),
+    "algebra_sets": (
+        "Set theory and membership testing inside `algebra` / `sym` commands.",
+        [
+            "\\\\in  / \\\\notin — membership test: `algebra 3 \\\\in \\\\mathbb{Z}` → True",
+            "\\\\mathbb{N}  — natural numbers (non-negative integers)",
+            "\\\\mathbb{Z}  — integers (including negatives)",
+            "\\\\mathbb{Z+} / \\\\mathbb{Z-} — positive / negative integers",
+            "\\\\mathbb{Q}  — rational numbers (heuristic: exact fractions and recognisable decimals)",
+            "\\\\mathbb{R}  — real numbers (any finite float)",
+            "\\\\mathbb{C}  — complex numbers (always True for a real input)",
+            "\\\\mathbb{P}  — prime numbers",
+            "Explicit sets: `algebra 2 \\\\in \\\\{1,2,3\\\\}` → True",
+            "\\\\cup  — union: `algebra \\\\{1,2,3\\\\} \\\\cup \\\\{3,4,5\\\\}` → {1, 2, 3, 4, 5}",
+            "\\\\cap  — intersection: `algebra \\\\{1,2,3\\\\} \\\\cap \\\\{2,3,4\\\\}` → {2, 3}",
+            "\\\\setminus — difference: `algebra \\\\{1,2,3\\\\} \\\\setminus \\\\{2\\\\}` → {1, 3}",
+            "\\\\triangle / \\\\symdiff — symmetric difference",
+            "\\\\subset / \\\\subseteq / \\\\supset / \\\\supseteq — subset / superset tests",
+            "\\\\forall x \\\\in S: cond — universal quantifier over an explicit set",
+            "\\\\exists x \\\\in S: cond — existential quantifier over an explicit set",
+            "Example: algebra \\\\forall x \\\\in \\\\{1,2,3\\\\}: x > 0",
+            "Example: algebra \\\\exists x \\\\in \\\\{1,4,9,16\\\\}: x > 10",
         ],
     ),
     "units": (
@@ -5573,6 +5692,10 @@ python_globals = {
     "show_box_plot": show_box_plot,
     "show_heat_map": show_heat_map,
     "show_candlestick_chart": show_candlestick_chart,
+    "scatter3d": scatter3d,
+    "line3d": line3d,
+    "surface3d": surface3d,
+    "bar3d": bar3d,
     "run_spreadsheet_gui": run_spreadsheet_gui,
 }
 STRUCTS = {}
@@ -6534,12 +6657,14 @@ def evaluate_python(code):
     # A plain name works the same way: "Hello "name  ->  "Hello " + str(name).
     # Keywords (`in`, `if`, `and` ...) and names that start a call are left alone.
     code = re.sub(
-        r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')'
+        r'(#[^\n]*)'
+        r'|("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')'
         r'((?:this|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)+'
         r'|(?!(?:%s)\b)[A-Za-z_]\w*(?![\w{(\[.:]))?' % "|".join(sorted(keyword.kwlist)),
         lambda match: (
-            match.group(1) + " + str(" + match.group(2) + ")"
-            if match.group(2) else match.group(0)
+            match.group(1) if match.group(1) is not None else
+            match.group(2) + " + str(" + match.group(3) + ")"
+            if match.group(3) else match.group(2)
         ),
         code,
     )

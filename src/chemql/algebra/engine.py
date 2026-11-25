@@ -1155,6 +1155,7 @@ _HELP = {
   variables     let, unset, vars, reset, ans, f(x) = ...
   lists         let x = [1, 2, ... 10]; f(x) maps f over every element
   latex         \\sin^2 x, \\binom{n}{k}, \\lfloor x \\rfloor, \\begin{cases}...\\end{cases}, multi-line input
+  sets          3 \\in \\mathbb{Z}, \\{1,2\\} \\cup \\{3,4\\}, \\forall x \\in \\{1,2,3\\}: x > 0
   settings      set precision N, set mode standard|decimal|default""",
     "latex": """  Functions     \\sin \\cos \\tan \\sec \\csc \\cot  \\arcsin \\arccos \\arctan \\arcsec \\arccsc \\arccot
                 \\sinh \\cosh \\tanh \\sech \\csch \\coth  \\arsinh \\arcosh \\artanh (or \\arcsinh ...)
@@ -1200,6 +1201,37 @@ _HELP = {
   let a = 2; let b = 3; a*b   several statements at once
   vars                        list everything defined
   unset a / reset             forget one name / everything""",
+    "sets": """  Membership
+    3 \\in \\mathbb{Z}             True  (integer)
+    0.5 \\in \\mathbb{Z}           False
+    \\pi \\in \\mathbb{R}           True  (real)
+    1/2 \\in \\mathbb{Q}           True  (rational)
+    7 \\in \\mathbb{P}             True  (prime)
+    2 \\in \\{1,2,3\\}             True  (explicit set)
+    5 \\notin \\{1,2,3\\}          True
+
+  Standard sets
+    \\mathbb{N}  natural numbers (non-negative integers)
+    \\mathbb{Z}  integers           \\mathbb{Z+}  positive integers   \\mathbb{Z-}  negative
+    \\mathbb{Q}  rationals          \\mathbb{R}  reals               \\mathbb{C}  complex
+    \\mathbb{P}  prime numbers
+
+  Set operations (on explicit sets {a, b, c})
+    \\{1,2,3\\} \\cup \\{3,4,5\\}      {1, 2, 3, 4, 5}
+    \\{1,2,3\\} \\cap \\{2,3,4\\}      {2, 3}
+    \\{1,2,3\\} \\setminus \\{2\\}     {1, 3}
+    \\{1,2,3\\} \\triangle \\{2,3,4\\} {1, 4}  (symmetric difference)
+
+  Subset / superset tests
+    \\{1,2\\} \\subset \\{1,2,3\\}     True    \\{1,2\\} \\subseteq \\{1,2\\}  True
+    \\{1,2,3\\} \\supset \\{1,2\\}     True    \\{1,2,3\\} \\supseteq \\{1,2,3\\}  True
+
+  Quantifiers (over explicit sets)
+    \\forall x \\in \\{1,2,3\\}: x > 0        True  (all elements satisfy)
+    \\exists x \\in \\{1,4,9,16\\}: x > 10    True  (some element satisfies)
+    \\forall x \\in \\{-1,0,1\\}: x^2 >= 0    True""",
+    "set theory": """See `algebra help sets`""",
+    "membership": """See `algebra help sets`""",
 }
 
 
@@ -1707,6 +1739,310 @@ _LATEX_REWRITES = [
     (re.compile(r"\\det(?![A-Za-z])"), "det"),
     (re.compile(r"\^\s*(?:\{\s*)?\\(?:top|intercal)(?![A-Za-z])(?:\s*\})?"), "^T"),
 ]
+# ---------------------------------------------------------------------------
+# Set theory — LaTeX set notation, membership tests, and quantifiers
+# ---------------------------------------------------------------------------
+
+# Standard number sets (mathbb).  Evaluated numerically when tested against.
+_MATHBB = {
+    "N": "mathbb_N", "Z": "mathbb_Z", "Q": "mathbb_Q",
+    "R": "mathbb_R", "C": "mathbb_C", "P": "mathbb_P",
+    "Z+": "mathbb_Zpos", "Z-": "mathbb_Zneg",
+}
+# Keep the recognised set tokens so we can detect them later.
+_MATHBB_TOKENS = frozenset(_MATHBB.values())
+
+# Pre-compiled patterns for the set-theory pre-pass.
+_SET_MEMBERSHIP  = re.compile(
+    r"^(.+?)\s*\\(?:in|notin|not\\s*\\in)\s+(.+)$", re.DOTALL
+)
+_SET_IN_NOTIN    = re.compile(r"\\(notin|in)(?![A-Za-z])")
+_SET_SUBSET      = re.compile(r"\\(subseteq?|supseteq?|subset|supset)(?![A-Za-z])")
+_SET_BINOP       = re.compile(r"\\(cup|cap|setminus|triangle|symdiff)(?![A-Za-z])")
+_MATHBB_PATTERN  = re.compile(r"\\mathbb\s*\{\s*([A-Za-z][^{}]*?)\s*\}")
+_SET_LITERAL     = re.compile(r"^\{(.*)\}$", re.DOTALL)
+_QUANTIFIER      = re.compile(
+    r"^\\(forall|exists)\s+([^\W\d]\w*)\s+\\in\s+(.+?)\s*:\s*(.+)$", re.DOTALL
+)
+
+# Rewrite \mathbb{X} to a placeholder token early so the LaTeX parser does not
+# choke.  We do this in the LaTeX-layout normaliser.
+def _expand_mathbb(source: str) -> str:
+    def _repl(m: re.Match) -> str:
+        key = re.sub(r"\s+", "", m.group(1))
+        return _MATHBB.get(key, f"mathbb_{key}")
+    return _MATHBB_PATTERN.sub(_repl, source)
+
+
+def _parse_set_literal(text: str) -> list | None:
+    """Return the elements of a {a,b,c} literal, or None."""
+    text = text.strip()
+    m = _SET_LITERAL.fullmatch(text)
+    if not m:
+        return None
+    items = _split_top_level(m.group(1))
+    result = []
+    for item in items:
+        try:
+            result.append(_constant_float(item.strip()))
+        except Exception:
+            return None   # symbolic elements not supported in set ops
+    return result
+
+
+def _membership_test(value_text: str, set_text: str, negated: bool) -> bool | None:
+    """Test value ∈ / ∉ set.  Returns bool or None if the set is not recognised."""
+    set_text = set_text.strip()
+
+    # --- Standard number sets ---
+    if set_text in _MATHBB_TOKENS or set_text in _MATHBB.values():
+        try:
+            value = _constant_float(value_text)
+        except Exception:
+            return None   # symbolic — cannot decide
+        name = set_text
+        if name in ("mathbb_N",):
+            result = float(value).is_integer() and value >= 0
+        elif name in ("mathbb_Zpos",):
+            result = float(value).is_integer() and value > 0
+        elif name in ("mathbb_Zneg",):
+            result = float(value).is_integer() and value < 0
+        elif name in ("mathbb_Z",):
+            result = float(value).is_integer()
+        elif name in ("mathbb_Q",):
+            # Heuristic: if the decimal expansion within our precision looks rational
+            from fractions import Fraction
+            try:
+                f = Fraction(value).limit_denominator(10 ** 9)
+                result = abs(float(f) - float(value)) < 1e-9
+            except Exception:
+                result = True  # treat as rational when uncertain
+        elif name in ("mathbb_R",):
+            result = math.isfinite(float(value))
+        elif name in ("mathbb_C",):
+            result = True   # every real number is complex
+        elif name in ("mathbb_P",):  # primes
+            n = int(value)
+            if not float(value).is_integer() or n < 2:
+                result = False
+            else:
+                result = all(n % i for i in range(2, int(n ** 0.5) + 1))
+        else:
+            return None
+        return (not result) if negated else result
+
+    # --- Explicit set literal: {1, 2, 3} ---
+    elements = _parse_set_literal(set_text)
+    if elements is not None:
+        try:
+            value = _constant_float(value_text)
+        except Exception:
+            return None
+        result = any(math.isclose(value, e, rel_tol=1e-9, abs_tol=1e-12) for e in elements)
+        return (not result) if negated else result
+
+    return None
+
+
+def _set_binop(left_text: str, op: str, right_text: str):
+    """Evaluate set ∪ / ∩ / \\ on literal sets."""
+    left = _parse_set_literal(left_text)
+    right = _parse_set_literal(right_text)
+    if left is None or right is None:
+        raise helper.ExpressionSyntaxError(
+            f"set {op} requires explicit sets like {{1, 2, 3}}"
+        )
+    if op in ("cup", "union"):
+        seen = set()
+        result = []
+        for x in left + right:
+            key = round(x, 12)
+            if key not in seen:
+                seen.add(key)
+                result.append(x)
+        return result
+    if op in ("cap", "intersection"):
+        return [x for x in left if any(math.isclose(x, y, rel_tol=1e-9) for y in right)]
+    if op in ("setminus", "minus"):
+        return [x for x in left if not any(math.isclose(x, y, rel_tol=1e-9) for y in right)]
+    if op in ("triangle", "symdiff"):
+        only_left  = [x for x in left  if not any(math.isclose(x, y, rel_tol=1e-9) for y in right)]
+        only_right = [x for x in right if not any(math.isclose(x, y, rel_tol=1e-9) for y in left)]
+        return only_left + only_right
+    raise helper.ExpressionSyntaxError(f"unknown set operation: {op}")
+
+
+def _subset_test(left_text: str, op: str, right_text: str) -> bool:
+    left = _parse_set_literal(left_text)
+    right = _parse_set_literal(right_text)
+    if left is None or right is None:
+        raise helper.ExpressionSyntaxError(
+            "subset tests require explicit sets like {1, 2, 3}"
+        )
+    def contained(a, b):
+        return all(any(math.isclose(x, y, rel_tol=1e-9) for y in b) for x in a)
+    if op in ("subset", "subsetneq"):
+        return contained(left, right) and (op == "subseteq" or left != right)
+    if op in ("subseteq", "subseteqq"):
+        return contained(left, right)
+    if op in ("supset", "supsetneq"):
+        return contained(right, left) and (op == "supseteq" or left != right)
+    if op in ("supseteq", "supseteqq"):
+        return contained(right, left)
+    raise helper.ExpressionSyntaxError(f"unknown subset operator: {op}")
+
+
+def _quantifier_test(quantifier: str, var: str, set_text: str, condition: str) -> bool:
+    """Evaluate ∀x∈S: cond(x) or ∃x∈S: cond(x) for explicit sets."""
+    elements = _parse_set_literal(set_text)
+    if elements is None:
+        raise helper.ExpressionSyntaxError(
+            "quantifiers require an explicit set like {1, 2, 3}"
+        )
+    results = []
+    for elem in elements:
+        saved = ENVIRONMENT.get(var)
+        try:
+            ENVIRONMENT[var] = _scalar_constant(elem)
+            # Try a comparison condition first (x > 0, x <= 5, etc.)
+            cond_stripped = condition.strip()
+            cmp_parts = _COMPARISON_SPLIT.split(cond_stripped)
+            if len(cmp_parts) >= 3:
+                # It's a comparison — evaluate operands then compare
+                try:
+                    result = _condition_holds(cond_stripped,
+                                              lambda text: _constant_float(text))
+                    results.append(result)
+                    continue
+                except Exception:
+                    pass
+            # Fall back: try to evaluate as a numeric expression (truthy)
+            val = _constant_float(cond_stripped)
+            results.append(bool(val))
+        except Exception:
+            raise helper.ExpressionSyntaxError(
+                f"quantifier condition {condition!r} could not be evaluated at {var}={elem}"
+            )
+        finally:
+            if saved is None:
+                ENVIRONMENT.pop(var, None)
+            else:
+                ENVIRONMENT[var] = saved
+    if quantifier == "forall":
+        return all(results)
+    if quantifier == "exists":
+        return any(results)
+    raise helper.ExpressionSyntaxError(f"unknown quantifier: {quantifier}")
+
+
+def _try_set_theory(source: str):
+    """Return a set-theory result if `source` is a set-theory expression, else None."""
+    # Normalise \mathbb{X} -> token before anything else
+    source = _expand_mathbb(source)
+
+    # ∀ / ∃ quantifiers
+    q = _QUANTIFIER.fullmatch(source)
+    if q:
+        quantifier, var, set_text, condition = q.groups()
+        set_text = _expand_mathbb(set_text).strip()
+        return _quantifier_test(quantifier, var, set_text, condition)
+
+    # Set binary operations: left \cup/\cap/\setminus right
+    # Scan for a binary op at the top level (outside braces)
+    binop_match = _find_set_binop(source)
+    if binop_match:
+        left, op, right = binop_match
+        return _set_binop(left, op, right)
+
+    # Subset / superset test
+    subset_match = _find_set_subset(source)
+    if subset_match:
+        left, op, right = subset_match
+        return _subset_test(left, op, right)
+
+    # Membership: value \in set  or  value \notin set
+    mem = _find_membership(source)
+    if mem:
+        value_text, op, set_text = mem
+        negated = "notin" in op
+        result = _membership_test(value_text, set_text, negated)
+        if result is not None:
+            return result
+
+    return None   # not a set-theory expression
+
+
+def _find_membership(source: str):
+    """Find `value \\in set` or `value \\notin set` at the top level."""
+    # Scan for \in or \notin not inside braces
+    depth = 0
+    i = 0
+    while i < len(source):
+        c = source[i]
+        if c in "({[":
+            depth += 1; i += 1; continue
+        if c in ")}]":
+            depth -= 1; i += 1; continue
+        if depth == 0 and c == "\\":
+            tail = source[i:]
+            m = re.match(r"\\(notin|not\s*\\in|in)(?![A-Za-z])", tail)
+            if m:
+                op = m.group(1)
+                left = source[:i].strip()
+                right = source[i + m.end():].strip()
+                if left and right:
+                    return left, op, right
+        i += 1
+    return None
+
+
+def _find_set_binop(source: str):
+    """Find \\cup / \\cap / \\setminus at the top level."""
+    depth = 0
+    i = 0
+    while i < len(source):
+        c = source[i]
+        if c in "({[":
+            depth += 1; i += 1; continue
+        if c in ")}]":
+            depth -= 1; i += 1; continue
+        if depth == 0 and c == "\\":
+            tail = source[i:]
+            m = re.match(r"\\(cup|cap|setminus|triangle|symdiff)(?![A-Za-z])", tail)
+            if m:
+                op = m.group(1)
+                left = source[:i].strip()
+                right = source[i + m.end():].strip()
+                if left and right:
+                    return left, op, right
+        i += 1
+    return None
+
+
+def _find_set_subset(source: str):
+    """Find \\subset / \\subseteq / \\supset / \\supseteq at the top level."""
+    depth = 0
+    i = 0
+    while i < len(source):
+        c = source[i]
+        if c in "({[":
+            depth += 1; i += 1; continue
+        if c in ")}]":
+            depth -= 1; i += 1; continue
+        if depth == 0 and c == "\\":
+            tail = source[i:]
+            m = re.match(r"\\(subseteqq?|supseteqq?|subsetneq|supsetneq|subset|supset)(?![A-Za-z])", tail)
+            if m:
+                op = m.group(1)
+                left = source[:i].strip()
+                right = source[i + m.end():].strip()
+                if left and right:
+                    return left, op, right
+        i += 1
+    return None
+
+# ---------------------------------------------------------------------------
+
 _MATRIX_POWER = re.compile(r"([^\W\d]\w*)\s*\^\s*\{\s*(T|-1)\s*\}")
 _CASES_ENVIRONMENTS = {"cases", "dcases", "rcases"}
 _PASSTHROUGH_ENVIRONMENTS = {"equation", "displaymath", "math", "subequations"}
@@ -1801,6 +2137,8 @@ def _normalize_latex_layout(source: str) -> str:
     )
     if "\\" not in source:
         return source
+    # Expand \mathbb{X} tokens before the main LaTeX rewrites.
+    source = _expand_mathbb(source)
     for pattern, replacement in _LATEX_REWRITES:
         source = pattern.sub(replacement, source)
     return _normalize_environments(source)
@@ -1823,6 +2161,14 @@ def _open_environments(text: str) -> list[str]:
 
 
 def _parse_single(source: str):
+    # Set-theory expressions (membership, subsets, unions, quantifiers).
+    # These are tried before the symbolic algebra parser so that \in, \cup, etc.
+    # do not cause "Unsupported LaTeX command" errors.
+    if "\\" in source:
+        set_result = _try_set_theory(source)
+        if set_result is not None:
+            return set_result
+
     # Standalone piecewise expressions use the current variable environment.
     if source.startswith("{") and source.endswith("}") and not helper._LATEX_INFIX.search(source):
         return _eval_piecewise_expression(source)
@@ -1928,7 +2274,17 @@ def _parse_single(source: str):
 
 
 def _format_result(result) -> str:
+    if isinstance(result, bool):
+        return "True" if result else "False"
     if isinstance(result, list):
+        # A list returned by a set operation is displayed as {a, b, c}
+        # only when every element is numeric; otherwise use the normal display.
+        if all(isinstance(x, (int, float)) for x in result):
+            def _fmt(x):
+                if isinstance(x, float) and x.is_integer():
+                    return str(int(x))
+                return str(x)
+            return "{" + ", ".join(_fmt(x) for x in result) + "}"
         return _display_list(result)
     if not isinstance(result, dict):
         return str(result)

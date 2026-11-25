@@ -72,6 +72,11 @@
       "ansi256": 252,
       "channel": "foreground",
       "description": "Editor status-bar text"
+    },
+    "selection_background": {
+      "ansi256": 24,
+      "channel": "background",
+      "description": "Selected-text background"
     }
   }
 }

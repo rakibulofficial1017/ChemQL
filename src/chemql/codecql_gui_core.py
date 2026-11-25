@@ -860,8 +860,19 @@ class ChemQLBridge:
 
 def build_run_command(run_command_template: str, absolute_path: str) -> list[str]:
     """Expand $absoluteName the same way the terminal editor does, but
-    return an argv list (no shell) so quoting is never a concern."""
+    return an argv list (no shell) so quoting is never a concern.
+
+    The template is split into argv tokens first, and the path is substituted
+    directly into whichever token contains the placeholder. The path itself
+    is never passed through shlex quoting: `shlex.quote` always produces
+    POSIX-style quotes (wrapping the path in `'...'`), and `shlex.split(...,
+    posix=False)` does not strip those quotes back off on Windows, so the
+    literal quote characters would end up inside the path and the file could
+    never be opened (e.g. "'C:\\...\\tmp.cql'" is not a valid path).
+    Substituting after splitting means the path is delivered as a single
+    argv element with no quoting round-trip, which is safe on every platform.
+    """
     import shlex
-    quoted = shlex.quote(absolute_path)
-    expanded = run_command_template.replace("$absoluteName", quoted)
-    return shlex.split(expanded, posix=(os.name != "nt"))
+    posix = os.name != "nt"
+    tokens = shlex.split(run_command_template, posix=posix)
+    return [token.replace("$absoluteName", absolute_path) for token in tokens]
