@@ -95,7 +95,7 @@ def _qt_heat_energy(mass, specific_heat, temperature_change):
     # A temperature CHANGE (delta) is the same size in K, °C or a scaled
     # difference in °F; only an absolute reading needs the zero-point shift
     # that .value_in("K") would apply, so a Quantity here is read via its
-    # raw .value together with its declared unit's scale (not its offset).
+    # raw .value together with its declared unit scale (not its offset).
     if isinstance(temperature_change, Quantity):
         unit_name = str(temperature_change.unit)
         if "°F" in unit_name or "degF" in unit_name:

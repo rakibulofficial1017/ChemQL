@@ -105,7 +105,7 @@ def _sp_savgol_fit_center(window_values, order):
            for a in range(n_terms)]
     Aty = [sum(rows[i][a] * window_values[i] for i in range(len(xs))) for a in range(n_terms)]
     coefficients = _sp_solve_linear_system(AtA, Aty)
-    # Evaluate the fitted polynomial at x = 0: that's just the constant term.
+    # Evaluate the fitted polynomial at x = 0: this is just the constant term.
     result = 0
     for c in coefficients:
         result = result * 0 + c

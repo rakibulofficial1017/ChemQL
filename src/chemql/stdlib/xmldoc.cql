@@ -74,7 +74,7 @@ def _xd_find_all(source, path):
         # ".//first/rest...": an element named `first` anywhere in the
         # document (in document order), then `rest` followed exactly from
         # each match. Visiting candidates in document order — rather than
-        # checking a node's children before recursing into them — is what
+        # checking a nodes children before recursing into them is what
         # keeps the results themselves in document order.
         results = []
         for candidate in _xd_descendants_in_order(root):
@@ -83,7 +83,7 @@ def _xd_find_all(source, path):
         return results
 
     # A plain path is relative to root: if the first segment matches the
-    # root's own tag, treat it as root-anchored; otherwise search root's children.
+    # the roots own tag, treat it as root-anchored; otherwise search roots children.
     if segments[0] == root["tag"]:
         return _xd_walk_exact(root, segments[1:]) if len(segments) > 1 else [root]
     return _xd_walk_exact(root, segments)

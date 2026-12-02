@@ -23,16 +23,22 @@ _KNOWN_CACHE: dict = {}
 FUNCTIONS: dict[str, tuple[list[str], "Expression"]] = {}
 
 
-def _substitute_variables(expression: "Expression", env: dict[str, "Expression"]) -> "Expression":
-    """Substitute expression values for variables in an Expression."""
+def _substitute_variables(expression, env: dict) -> "Expression":
+    """Substitute expression values for variables, including inside atoms and |...|."""
+    if isinstance(expression, Quotient):
+        return divide(_substitute_variables(expression.numerator, env),
+                      _substitute_variables(expression.denominator, env))
     result = Expression([])
     for term in expression.terms:
         expanded = Expression([Term(term.coefficient, {})])
         for name, exponent in term.variables.items():
+            exp_const = exponent if isinstance(exponent, Constant) else Constant(exponent)
             if name in env:
-                replacement = env[name]
-                exp_const = exponent if isinstance(exponent, Constant) else Constant(exponent)
-                factor = replacement ** exp_const
+                factor = env[name] ** exp_const
+            elif name in _ATOMS and any(_atom_depends_on(name, key) for key in env):
+                factor = rebuild_atom(name, lambda part: _substitute_variables(part, env)) ** exp_const
+            elif name in _ABS_ARGUMENTS and any(_depends_on(_ABS_ARGUMENTS[name], key) for key in env):
+                factor = absolute_value(_substitute_variables(_ABS_ARGUMENTS[name], env)) ** exp_const
             else:
                 factor = Expression([Term(Constant("1"), {name: exponent})])
             expanded = expanded * factor
@@ -556,7 +562,7 @@ class Term:
         for name in sorted(self.variables):
             exponent = self.variables[name]
 
-            shown = _display_name(name)
+            shown = _display_factor(name, exponent)
             if exponent == 1:
                 variables.append(shown)
             else:
@@ -580,7 +586,7 @@ class Term:
         if "/" in magnitude:
             magnitude = f"({magnitude})"
         # sqrt(2)x would be ambiguous, so symbolic coefficients take a "*".
-        joiner = "*" if symbolic else ""
+        joiner = "*" if symbolic or variable_text[0].isdigit() or variable_text[0] == "(" else ""
         return ("-" if negative else "") + magnitude + joiner + variable_text
 
     def __eq__(self, other):
@@ -1065,6 +1071,15 @@ class Expression:
                     [Term(term.coefficient * Constant(power), variables)]
                 )
             for atom, atom_power in term.variables.items():
+                if atom in _ATOMS and _atom_depends_on(atom, name):
+                    # chain rule: c * p * atom^(p-1) * rest * d(atom)/d(name)
+                    variables = dict(term.variables)
+                    variables[atom] = Constant(atom_power) - Constant(1)
+                    base = Expression(
+                        [Term(term.coefficient * Constant(atom_power), variables)]
+                    )
+                    result = result + base * _differentiate_atom(atom, name)
+                    continue
                 argument = _ABS_ARGUMENTS.get(atom)
                 if argument is None or not _depends_on(argument, name):
                     continue
@@ -1087,6 +1102,12 @@ class Expression:
         algebraic, logs = [], []
         absolute_parts = Expression([])
         for term in self.terms:
+            if any(
+                atom in _ATOMS and _atom_depends_on(atom, name)
+                for atom in term.variables
+            ):
+                absolute_parts = absolute_parts + _integrate_atom_term(term, name)
+                continue
             if any(
                 atom in _ABS_ARGUMENTS and _depends_on(_ABS_ARGUMENTS[atom], name)
                 for atom in term.variables
@@ -1129,6 +1150,14 @@ class Expression:
             Single variable: {'x': [root1, root2, ...]}
             Multiple variables: {'x': value, 'y': value}
         """
+
+        if any(
+            name in _ATOMS
+            for expression in (self, *others)
+            if isinstance(expression, Expression)
+            for name in expression.variables
+        ):
+            return _solve_numeric(self, *others)
 
         if any(
             name in _ABS_ARGUMENTS
@@ -1794,7 +1823,14 @@ def _latex_command(text: str, position: int, out: list) -> int:
         else:
             out.append(f"root({latex_to_text(radicand)}, {latex_to_text(index)})")
     elif name in _GREEK:
+        if out and out[-1][-1:].isalnum():
+            out.append(" ")     # x\alpha is x times alpha, not one name "xα"
         out.append(_GREEK[name])
+        # \lambda I is two symbols, not one name "λI"; a subscript stays attached.
+        ahead = _skip_spaces(text, position)
+        if ahead < len(text) and (text[ahead].isalpha() or (
+                text[ahead] == "\\" and ahead + 1 < len(text) and text[ahead + 1].isalpha())):
+            out.append(" ")
     elif name in _LATEX_TEXT:
         content, position = _latex_argument(text, position)
         out.append(latex_to_text(content).replace(" ", ""))
@@ -2136,7 +2172,7 @@ _VARIADIC_FUNCTIONS = {"min": min, "max": max}
 
 _FUNCTION_NAMES = {
     "sqrt", "cbrt", "root", "abs",
-    "sum", "prod", "logbase", "binom",
+    "sum", "prod", "logbase", "binom", "factorial", "re", "im", "conj",
     *_UNARY_FUNCTIONS, *_FUNCTION_ALIASES, *_VARIADIC_FUNCTIONS,
 }
 
@@ -2212,13 +2248,7 @@ class Parser:
             # operand remains the binary modulo operator.
             if token == "!":
                 self.advance()
-                value = _constant_value(left)
-                if value is None or not value.is_integer:
-                    raise ExpressionSyntaxError("factorial requires a non-negative whole number")
-                n = int(value.numerator)
-                if n < 0 or n > 10000:
-                    raise ExpressionSyntaxError("factorial supports integers from 0 to 10000")
-                left = Expression([Term(Constant(str(math.factorial(n))))])
+                left = factorial_of(left)
                 continue
             if token == "%" and self.position + 1 < len(self.tokens) and self.tokens[self.position + 1] in (
                 "<EOF>", ")", ",", "+", "-", "*", "/", "^", "**", "!"
@@ -2304,116 +2334,7 @@ class Parser:
                     self.expect(")")
                     self.abs_stack.pop()
 
-                    if name_lower in ("sqrt", "cbrt", "root"):
-                        if name_lower == "root":
-                            if len(arguments) != 2:
-                                raise ExpressionSyntaxError("root() expects 2 arguments")
-                            degree_term = _to_term(arguments[1])
-                            if degree_term is None or degree_term.variables or not degree_term.coefficient.is_integer:
-                                raise ExpressionSyntaxError("root degree must be an integer")
-                            degree = int(degree_term.coefficient.int)
-                            return _apply_symbolic_function(token, arguments[0], degree)
-                        return _apply_symbolic_function(token, arguments[0])
-                    elif name_lower == "abs":
-                        if len(arguments) != 1:
-                            raise ExpressionSyntaxError("abs() expects 1 argument")
-                        return absolute_value(arguments[0])
-                    elif name_lower in ("sum", "prod"):
-                        if len(arguments) != 4:
-                            raise ExpressionSyntaxError(
-                                f"{name_lower}() expects (index, lower, upper, expression)"
-                            )
-                        index = arguments[0]
-                        if not isinstance(index, Variable):
-                            raise ExpressionSyntaxError("summation index must be a variable")
-                        lower = _constant_value(arguments[1])
-                        upper = _constant_value(arguments[2])
-                        if lower is None or upper is None or not lower.is_integer or not upper.is_integer:
-                            raise ExpressionSyntaxError("summation bounds must be integer constants")
-                        lo = int(lower.numerator)
-                        hi = int(upper.numerator)
-                        if abs(hi - lo) > 10000:
-                            raise ExpressionSyntaxError("sum/product range is limited to 10001 terms")
-                        body = _to_expression(arguments[3])
-                        result = Expression([Term(Constant(1))]) if name_lower == "prod" else Expression([])
-                        step = 1 if hi >= lo else -1
-                        for n in range(lo, hi + step, step):
-                            term = _substitute_variable(body, index.variable, Expression([Term(Constant(n))]))
-                            result = result + term if name_lower == "sum" else result * term
-                        return result
-                    elif name_lower == "logbase":
-                        if len(arguments) != 2:
-                            raise ExpressionSyntaxError("logbase() expects (value, base)")
-                        value = _constant_value(arguments[0])
-                        base = _constant_value(arguments[1])
-                        if value is None or base is None:
-                            raise ExpressionSyntaxError("logarithms currently require numeric arguments")
-                        result = Constant(format(math.log(float(value), float(base)), ".15g"))
-                        result.approximate = True
-                        return result
-                    elif name_lower == "binom":
-                        if len(arguments) != 2:
-                            raise ExpressionSyntaxError("binom() expects 2 arguments")
-                        n_value, k_value = (_constant_value(argument) for argument in arguments)
-                        if n_value is None or k_value is None:
-                            raise ExpressionSyntaxError("binom() currently requires numeric arguments")
-                        return Constant(str(_binomial_coefficient(float(n_value), float(k_value))))
-                    elif name_lower in _VARIADIC_FUNCTIONS:
-                        if len(arguments) < 2:
-                            raise ExpressionSyntaxError(f"{name_lower}() expects at least 2 arguments")
-                        values = [_constant_value(argument) for argument in arguments]
-                        if any(value is None for value in values):
-                            raise ExpressionSyntaxError(
-                                f"{name_lower}() currently requires numeric arguments"
-                            )
-                        result = Constant(format(
-                            _VARIADIC_FUNCTIONS[name_lower](float(value) for value in values),
-                            ".15g",
-                        ))
-                        result.approximate = True
-                        return result
-                    elif name_lower in _UNARY_FUNCTIONS or name_lower in _FUNCTION_ALIASES:
-                        name_lower = _FUNCTION_ALIASES.get(name_lower, name_lower)
-                        if len(arguments) != 1:
-                            raise ExpressionSyntaxError(f"{name_lower}() expects 1 argument")
-                        value = _constant_value(arguments[0])
-                        inexact_argument = bool(getattr(value, "approximate", False))
-                        if value is None:
-                            # Resolve the built-in exact constants pi/e before
-                            # deciding that a function argument is symbolic.
-                            candidate = _to_expression(arguments[0])
-                            if candidate is not NotImplemented and candidate.variables <= {"pi", "π", "e"}:
-                                for constant_name in tuple(candidate.variables):
-                                    factory = pi_constant if constant_name in ("pi", "π") else e_constant
-                                    candidate = _substitute_variable(
-                                        candidate, constant_name,
-                                        Expression([Term(factory())])
-                                    )
-                                value = _constant_value(candidate)
-                                inexact_argument = True
-                        if value is None:
-                            raise ExpressionSyntaxError(
-                                f"{name_lower}() currently requires a numeric argument"
-                            )
-                        if name_lower in _PRECISE_TRIG:
-                            return _precise_trig(name_lower, value, inexact_argument)
-                        x = float(value)
-                        try:
-                            computed = _UNARY_FUNCTIONS[name_lower](x)
-                        except (ValueError, ZeroDivisionError, OverflowError) as exc:
-                            raise ValueError(f"{name_lower}({format(x, '.15g')}) is not defined") from exc
-                        result = Constant(format(computed, ".15g"))
-                        result.approximate = name_lower not in _EXACT_RESULT_FUNCTIONS
-                        return result
-                    elif name_lower in FUNCTIONS:
-                        params, body = FUNCTIONS[name_lower]
-                        if len(arguments) != len(params):
-                            raise ExpressionSyntaxError(
-                                f"function {token} expects {len(params)} argument(s), got {len(arguments)}"
-                            )
-                        arg_exprs = [_to_expression(arg) for arg in arguments]
-                        subst_env = {param: arg_expr for param, arg_expr in zip(params, arg_exprs)}
-                        return _substitute_variables(body, subst_env)
+                    return apply_function(name_lower, arguments)
             return Variable(token)
 
         raise ExpressionSyntaxError(
@@ -2429,8 +2350,8 @@ class Parser:
             "/": lambda: left / right,
             "//": lambda: left // right,
             "%": lambda: left % right,
-            "**": lambda: left ** right,
-            "^": lambda: left ** right,
+            "**": lambda: power(left, right),
+            "^": lambda: power(left, right),
         }
 
         try:
@@ -2467,6 +2388,14 @@ def _display_name(name):
     return name if argument is None else f"|{argument}|"
 
 
+def _display_factor(name, exponent):
+    shown = _display_name(name)
+    info = _ATOMS.get(name)
+    if exponent != 1 and info is not None and info[0] == "pow":
+        return f"({shown})"
+    return shown
+
+
 def _canonical_text(expression) -> str:
     global MODE
     saved, MODE = MODE, "default"
@@ -2492,6 +2421,8 @@ def _depends_on(expression, name) -> bool:
             return True
         argument = _ABS_ARGUMENTS.get(variable)
         if argument is not None and _depends_on(argument, name):
+            return True
+        if variable in _ATOMS and _atom_depends_on(variable, name):
             return True
     return False
 
@@ -2559,17 +2490,7 @@ def simplify_abs(value):
 
 
 def _substitute_variable(expression, name, replacement):
-    result = Expression([])
-    for term in expression.terms:
-        power = term.variables.get(name)
-        if power is None:
-            result = result + Expression([term])
-            continue
-        rest = {k: v for k, v in term.variables.items() if k != name}
-        result = result + (
-            Expression([Term(term.coefficient, rest)]) * (replacement ** Constant(power))
-        )
-    return result
+    return _substitute_variables(expression, {name: replacement})
 
 
 def _solve_absolute(expression):
@@ -2642,6 +2563,455 @@ def _integrate_abs_term(term, name):
         raise NotImplementedError("the integral of 1/|u| is not supported")
     scaled = Term(term.coefficient / (k * (power + Constant(1))), term.variables)
     return Expression([scaled]) * argument
+
+
+# ---------------------------------------------------------------------------
+# Symbolic atoms: x^x, 2^x, e^(i*pi), sin(x), ln(x + 1), (x + 1)^(1/2) ...
+#
+# An Expression is a sum of monomials, so anything that is not a polynomial in the
+# variables (a variable exponent, a function of a variable, a root of a sum) is kept as
+# one opaque "atom" that behaves like a variable named by its own text.  The atom
+# remembers its parts, so that assigning a value later (`let x = 2`) rebuilds it and
+# folds it back into a plain number.
+# ---------------------------------------------------------------------------
+
+_ATOMS: dict[str, tuple] = {}
+
+# The engine points this at its own set of predefined names (pi, e, i ...), so that
+# `ln(e)` is 1 only while `e` still means Euler's number.
+BUILTIN_NAMES: set = set()
+_IMAGINARY = "i"
+
+
+def imaginary_active() -> bool:
+    """True while `i` is the imaginary unit (the user has not taken the name)."""
+    return _IMAGINARY in BUILTIN_NAMES
+
+
+def atom_info(name):
+    return _ATOMS.get(name)
+
+
+def _simple_text(text: str) -> bool:
+    return re.fullmatch(r"[^\W\d]\w*|\d+(?:\.\d+)?|[^\W\d]\w*\([^()]*\)", text) is not None
+
+
+def _wrap_text(text: str) -> str:
+    return text if _simple_text(text) else f"({text})"
+
+
+def _operand(value):
+    return value if isinstance(value, Quotient) else _to_expression(value)
+
+
+def _register_atom(name: str, info: tuple) -> "Expression":
+    _ATOMS.setdefault(name, info)
+    return Expression([Term(Constant(1), {name: 1})])
+
+
+def _atom_children(name: str) -> list:
+    info = _ATOMS.get(name)
+    if info is None:
+        return []
+    return [info[1], info[2]] if info[0] == "pow" else list(info[2])
+
+
+def _atom_depends_on(name: str, variable: str) -> bool:
+    return any(_depends_on(child, variable) for child in _atom_children(name))
+
+
+def power(base, exponent):
+    """``base ** exponent`` where the exponent may itself be a variable or a sum."""
+    exponent_constant = _constant_value(exponent)
+    if exponent_constant is not None:
+        if isinstance(base, Variable):
+            base = _to_expression(base)
+        try:
+            return base ** exponent_constant
+        except ValueError as error:
+            message = str(error)
+            if "fractional powers" not in message:
+                raise
+        except TypeError:
+            pass
+    base_expression, exponent_expression = _operand(base), _operand(exponent)
+    if NotImplemented in (base_expression, exponent_expression):
+        raise ExpressionSyntaxError("cannot raise these operands to a power")
+    base_value = _constant_value(base_expression)
+    if base_value is not None and base_value == 1:
+        return Expression([Term(Constant(1))])
+    euler = _euler_power(base_value, exponent_expression)
+    if euler is not None:
+        return euler
+    name = (f"{_wrap_text(_canonical_text(base_expression))}"
+            f"^{_wrap_text(_canonical_text(exponent_expression))}")
+    return _register_atom(name, ("pow", base_expression, exponent_expression))
+
+
+def _euler_power(base_value, exponent):
+    """e^(a + b*i) = e^a (cos b + i sin b) once `e` and `b` are numbers."""
+    if (base_value is None or isinstance(exponent, Quotient) or not imaginary_active()
+            or abs(float(base_value) - math.e) > 1e-9):
+        return None
+    real, imaginary = Constant(0), Constant(0)
+    for term in exponent.terms:
+        if not term.variables:
+            real = real + term.coefficient
+        elif term.variables == {_IMAGINARY: 1}:
+            imaginary = imaginary + term.coefficient
+        else:
+            return None
+    if imaginary.is_zero:
+        return None
+    cosine = _precise_trig("cos", imaginary, True)
+    sine = _precise_trig("sin", imaginary, True)
+    scale = base_value ** real
+    return (Expression([Term(cosine), Term(sine, {_IMAGINARY: 1})])
+            * Expression([Term(scale)]))
+
+
+def function_atom(name: str, arguments) -> "Expression":
+    operands = tuple(_operand(argument) for argument in arguments)
+    text = f"{name}({', '.join(_canonical_text(argument) for argument in operands)})"
+    return _register_atom(text, ("fn", name, operands))
+
+
+def rebuild_atom(name: str, transform):
+    """Rebuild an atom with every part passed through `transform` (variable substitution)."""
+    kind, *parts = _ATOMS[name]
+    if kind == "pow":
+        return _operand(power(transform(parts[0]), transform(parts[1])))
+    function, operands = parts
+    return _operand(apply_function(function, [transform(operand) for operand in operands]))
+
+
+def _evaluate_atom(name: str, values):
+    kind, *parts = _ATOMS[name]
+    if kind == "pow":
+        base, exponent = parts[0].evaluate(values), parts[1].evaluate(values)
+        if isinstance(base, complex) or isinstance(exponent, complex):
+            return complex(base) ** complex(exponent)
+        return _real_power(base, exponent)
+    function, operands = parts
+    args = [operand.evaluate(values) for operand in operands]
+    if function == "logbase":
+        return math.log(args[0], args[1])
+    if function == "binom":
+        return float(_binomial_coefficient(args[0], args[1]))
+    if function == "factorial":
+        return math.gamma(args[0] + 1)
+    if function in _VARIADIC_FUNCTIONS:
+        return _VARIADIC_FUNCTIONS[function](args)
+    return _UNARY_FUNCTIONS[function](args[0])
+
+
+def _differentiate_atom(name: str, variable: str):
+    """d(atom)/d(variable): a power by the general rule, a function through the tree."""
+    kind, *parts = _ATOMS[name]
+    if kind == "pow":
+        base, exponent = parts
+        atom = Expression([Term(Constant(1), {name: 1})])
+        d_exponent = exponent.differentiate(variable) if _depends_on(exponent, variable) else None
+        d_base = base.differentiate(variable) if _depends_on(base, variable) else None
+        if d_base is None:      # k^g(x): k^g * ln(k) * g'
+            return atom * apply_function("ln", [base]) * d_exponent
+        if d_exponent is None:  # f(x)^k: k * f^(k-1) * f'
+            lowered = power(base, exponent - Expression([Term(Constant(1))]))
+            return lowered * exponent * d_base
+        # f(x)^g(x): f^g * (g' ln f + g f' / f)
+        inner = d_exponent * apply_function("ln", [base]) + divide(exponent * d_base, base)
+        return atom * inner
+    try:
+        derivative = parse_tree(name).differentiate(variable).simplify()
+        return parse_expression(str(derivative))
+    except (ExpressionSyntaxError, NotImplementedError, ValueError, TypeError) as error:
+        raise NotImplementedError(f"cannot differentiate {name} with respect to {variable}") from error
+
+
+def _linear_in(expression, variable):
+    """(slope, intercept) when `expression` is slope*variable + intercept, else None."""
+    if isinstance(expression, Quotient):
+        return None
+    slope = expression.differentiate(variable)
+    if isinstance(slope, Quotient) or _depends_on(slope, variable):
+        return None
+    return slope, expression - slope * Expression([Term(Constant(1), {variable: 1})])
+
+
+_ANTIDERIVATIVES = {
+    "sin": ("cos", -1), "cos": ("sin", 1), "sinh": ("cosh", 1), "cosh": ("sinh", 1),
+    "exp": ("exp", 1),
+}
+
+
+def _integrate_atom_term(term, variable):
+    """Integrate c * f(a*x + b) or c * k^(a*x + b); anything else is not supported."""
+    dependent = [atom for atom in term.variables if atom in _ATOMS
+                 and _atom_depends_on(atom, variable)]
+    plain = variable in term.variables
+    unsupported = NotImplementedError(
+        "integration of " + ", ".join(dependent) + " is not supported")
+    if len(dependent) != 1 or plain or term.variables[dependent[0]] != 1:
+        raise unsupported
+    atom = dependent[0]
+    kind, *parts = _ATOMS[atom]
+    rest = Expression([Term(term.coefficient, {k: v for k, v in term.variables.items() if k != atom})])
+    if kind == "fn" and parts[0] in _ANTIDERIVATIVES and len(parts[1]) == 1:
+        linear = _linear_in(parts[1][0], variable)
+        if linear is None:
+            raise unsupported
+        target, sign = _ANTIDERIVATIVES[parts[0]]
+        result = function_atom(target, [parts[1][0]]) * rest * Constant(sign)
+        return divide(result, linear[0])
+    if kind == "pow" and not _depends_on(parts[0], variable):
+        linear = _linear_in(parts[1], variable)
+        if linear is None:
+            raise unsupported
+        log_base = apply_function("ln", [parts[0]])
+        scale = _constant_value(linear[0] * log_base)
+        if scale is not None and getattr(scale, "approximate", False):
+            inverse = Constant(format(1 / float(scale), ".15g"))
+            inverse.approximate = True
+            return Expression([Term(inverse, {atom: 1})]) * rest
+        return divide(Expression([Term(Constant(1), {atom: 1})]) * rest, linear[0] * log_base)
+    raise unsupported
+
+
+def _solve_numeric(expression, *others):
+    """Numerically find the real roots of one equation in one variable (atoms present)."""
+    if others:
+        raise ValueError("systems of equations containing x^x, sin(x), ... are not supported")
+    names = set()
+
+    def collect(value):
+        for name in value.variables:
+            if name in _ATOMS:
+                for child in _atom_children(name):
+                    collect(child)
+            elif name not in _ABS_ARGUMENTS:
+                names.add(name)
+            else:
+                collect(_ABS_ARGUMENTS[name])
+    collect(expression)
+    if len(names) != 1:
+        raise ValueError("an equation with x^x, sin(x), ... can only be solved for one variable")
+    (variable,) = names
+
+    def f(x):
+        try:
+            value = expression.evaluate({variable: x})
+        except (ValueError, ZeroDivisionError, OverflowError):
+            return None
+        return value if isinstance(value, float) and math.isfinite(value) else None
+
+    roots, steps, low, high = [], 4000, -10.0, 10.0
+    previous_x, previous = low, f(low)
+    for index in range(1, steps + 1):
+        x = low + (high - low) * index / steps
+        value = f(x)
+        if previous is not None and value is not None:
+            if value == 0:
+                roots.append(x)
+            elif previous * value < 0:
+                lo, hi, f_lo = previous_x, x, previous
+                for _ in range(100):
+                    mid = (lo + hi) / 2
+                    f_mid = f(mid)
+                    if f_mid is None:
+                        break
+                    if f_lo * f_mid <= 0:
+                        hi = mid
+                    else:
+                        lo, f_lo = mid, f_mid
+                root = (lo + hi) / 2
+                if abs(f(root) or 0.0) < 1e-6 * max(1.0, abs(root)):
+                    roots.append(root)
+        previous_x, previous = x, value
+    unique = []
+    for root in sorted(roots):
+        if not unique or abs(root - unique[-1]) > 1e-7:
+            unique.append(root)
+    if not unique:
+        raise ValueError("No real solutions found between -10 and 10")
+    constants = []
+    for root in unique:
+        constant = Constant(format(round(root, 10), ".12g"))
+        constant.approximate = True
+        constants.append(constant)
+    return {variable: constants}
+
+
+def apply_function(name, arguments):
+    """Apply the named function to parsed arguments, keeping it symbolic when it must."""
+    name_lower = name.lower()
+    if name_lower in ("sqrt", "cbrt", "root"):
+        if name_lower == "root":
+            if len(arguments) != 2:
+                raise ExpressionSyntaxError("root() expects 2 arguments")
+            degree_term = _to_term(arguments[1])
+            if degree_term is None or degree_term.variables or not degree_term.coefficient.is_integer:
+                # a symbolic degree: root(a, n) is a^(1/n)
+                return power(arguments[0], divide(Expression([Term(Constant(1))]),
+                                                  _operand(arguments[1])))
+            degree = int(degree_term.coefficient.int)
+        else:
+            degree = 2 if name_lower == "sqrt" else 3
+        argument = arguments[0]
+        constant = _constant_value(argument)
+        if (constant is not None and constant.sign == "negative" and degree == 2
+                and imaginary_active()):
+            return Expression([Term(_root_constant(abs(constant), 2), {_IMAGINARY: 1})])
+        try:
+            return _apply_symbolic_function(name_lower, argument, degree if name_lower == "root" else None)
+        except TypeError:
+            return power(argument, Constant(1, degree))
+    elif name_lower in ("re", "im", "conj"):
+        if len(arguments) != 1:
+            raise ExpressionSyntaxError(f"{name_lower}() expects 1 argument")
+        real, imaginary = split_complex(arguments[0])
+        if name_lower == "re":
+            return real
+        if name_lower == "im":
+            return imaginary
+        return real - imaginary * Expression([Term(Constant(1), {_IMAGINARY: 1})])
+    elif name_lower == "abs":
+        if len(arguments) != 1:
+            raise ExpressionSyntaxError("abs() expects 1 argument")
+        real, imaginary = split_complex(arguments[0])
+        if imaginary_active() and _IMAGINARY in _operand(arguments[0]).variables:
+            # |a + b i| = sqrt(a^2 + b^2)
+            return apply_function("sqrt", [real * real + imaginary * imaginary])
+        return absolute_value(arguments[0])
+    elif name_lower in ("sum", "prod"):
+        if len(arguments) != 4:
+            raise ExpressionSyntaxError(
+                f"{name_lower}() expects (index, lower, upper, expression)"
+            )
+        index = arguments[0]
+        if not isinstance(index, Variable):
+            raise ExpressionSyntaxError("summation index must be a variable")
+        lower = _constant_value(arguments[1])
+        upper = _constant_value(arguments[2])
+        if lower is None or upper is None or not lower.is_integer or not upper.is_integer:
+            raise ExpressionSyntaxError("summation bounds must be integer constants")
+        lo = int(lower.numerator)
+        hi = int(upper.numerator)
+        if abs(hi - lo) > 10000:
+            raise ExpressionSyntaxError("sum/product range is limited to 10001 terms")
+        body = _to_expression(arguments[3])
+        result = Expression([Term(Constant(1))]) if name_lower == "prod" else Expression([])
+        step = 1 if hi >= lo else -1
+        for n in range(lo, hi + step, step):
+            term = _substitute_variable(body, index.variable, Expression([Term(Constant(n))]))
+            result = result + term if name_lower == "sum" else result * term
+        return result
+    elif name_lower == "logbase":
+        if len(arguments) != 2:
+            raise ExpressionSyntaxError("logbase() expects (value, base)")
+        value = _constant_value(arguments[0])
+        base = _constant_value(arguments[1])
+        if value is None or base is None:
+            return function_atom("logbase", arguments)
+        result = Constant(format(math.log(float(value), float(base)), ".15g"))
+        result.approximate = True
+        return result
+    elif name_lower == "binom":
+        if len(arguments) != 2:
+            raise ExpressionSyntaxError("binom() expects 2 arguments")
+        n_value, k_value = (_constant_value(argument) for argument in arguments)
+        if n_value is None or k_value is None:
+            return function_atom("binom", arguments)
+        return Constant(str(_binomial_coefficient(float(n_value), float(k_value))))
+    elif name_lower == "factorial":
+        if len(arguments) != 1:
+            raise ExpressionSyntaxError("factorial() expects 1 argument")
+        return factorial_of(arguments[0])
+    elif name_lower in _VARIADIC_FUNCTIONS:
+        if len(arguments) < 2:
+            raise ExpressionSyntaxError(f"{name_lower}() expects at least 2 arguments")
+        values = [_constant_value(argument) for argument in arguments]
+        if any(value is None for value in values):
+            return function_atom(name_lower, arguments)
+        result = Constant(format(
+            _VARIADIC_FUNCTIONS[name_lower](float(value) for value in values),
+            ".15g",
+        ))
+        result.approximate = True
+        return result
+    elif name_lower in _UNARY_FUNCTIONS or name_lower in _FUNCTION_ALIASES:
+        name_lower = _FUNCTION_ALIASES.get(name_lower, name_lower)
+        if len(arguments) != 1:
+            raise ExpressionSyntaxError(f"{name_lower}() expects 1 argument")
+        value = _constant_value(arguments[0])
+        inexact_argument = bool(getattr(value, "approximate", False))
+        if value is None:
+            # Resolve the built-in exact constants pi/e before
+            # deciding that a function argument is symbolic.
+            candidate = _to_expression(arguments[0])
+            if (candidate is not NotImplemented and candidate.variables
+                    and candidate.variables <= {"pi", "π", "e"}):
+                for constant_name in tuple(candidate.variables):
+                    factory = pi_constant if constant_name in (
+                        "pi", "π") else e_constant
+                    candidate = _substitute_variable(
+                        candidate, constant_name,
+                        Expression([Term(factory())])
+                    )
+                value = _constant_value(candidate)
+                inexact_argument = True
+        if value is None:
+            if (name_lower == "ln" and "e" in BUILTIN_NAMES
+                    and not isinstance(arguments[0], Quotient)
+                    and _to_expression(arguments[0]) == Expression([Term(Constant(1), {"e": 1})])):
+                return Expression([Term(Constant(1))])
+            return function_atom(name_lower, arguments)
+        if name_lower in _PRECISE_TRIG:
+            return _precise_trig(name_lower, value, inexact_argument)
+        x = float(value)
+        try:
+            computed = _UNARY_FUNCTIONS[name_lower](x)
+        except (ValueError, ZeroDivisionError, OverflowError) as exc:
+            raise ValueError(f"{name_lower}({format(x, '.15g')}) is not defined") from exc
+        result = Constant(format(computed, ".15g"))
+        result.approximate = name_lower not in _EXACT_RESULT_FUNCTIONS
+        return result
+    elif name_lower in FUNCTIONS:
+        params, body = FUNCTIONS[name_lower]
+        if len(arguments) != len(params):
+            raise ExpressionSyntaxError(
+                f"function {name} expects {len(params)} argument(s), got {len(arguments)}"
+            )
+        arg_exprs = [_to_expression(arg) for arg in arguments]
+        subst_env = {param: arg_expr for param, arg_expr in zip(params, arg_exprs)}
+        return _substitute_variables(body, subst_env)
+    raise ExpressionSyntaxError(f"Unknown function {name!r}")
+
+
+def split_complex(value):
+    """(real part, imaginary part) of an expression written with the unit i."""
+    value = _operand(value)
+    if isinstance(value, Quotient):
+        return value, Expression([])
+    real = Expression([term for term in value.terms if _IMAGINARY not in term.variables])
+    imaginary = Expression([
+        Term(term.coefficient, {k: v for k, v in term.variables.items() if k != _IMAGINARY})
+        for term in value.terms if _IMAGINARY in term.variables
+    ])
+    return real, imaginary
+
+
+def factorial_of(value):
+    """n! for a whole number, or an unevaluated factorial(x) for anything symbolic."""
+    constant = _constant_value(value)
+    if constant is None:
+        return function_atom("factorial", [value])
+    if not constant.is_integer:
+        raise ExpressionSyntaxError("factorial requires a non-negative whole number")
+    n = int(constant.numerator)
+    if n < 0 or n > 10000:
+        raise ExpressionSyntaxError("factorial supports integers from 0 to 10000")
+    return Expression([Term(Constant(str(math.factorial(n))))])
+
 
 
 # ---------------------------------------------------------------------------
@@ -3382,7 +3752,12 @@ def _apply_symbolic_function(name, argument, degree=None):
 
 
 def _real_power(base, exponent):
-    exponent = exponent if isinstance(exponent, Constant) else Constant(exponent)
+    if isinstance(exponent, (int, float)) and not isinstance(exponent, bool):
+        exponent = Constant(format(exponent, ".15g")) if isinstance(exponent, float) else Constant(exponent)
+    elif not isinstance(exponent, Constant):
+        exponent = Constant(exponent)
+    if isinstance(base, complex):
+        return base ** float(exponent)
     if base < 0:
         denominator = int(exponent.denominator)
         numerator = int(exponent.int)
@@ -3402,6 +3777,10 @@ def _evaluate_expression(expression, values):
                 base = values[variable]
             elif variable in _ABS_ARGUMENTS:
                 base = abs(_ABS_ARGUMENTS[variable].evaluate(values))
+            elif variable in _ATOMS:
+                base = _evaluate_atom(variable, values)
+            elif variable == _IMAGINARY and imaginary_active():
+                base = 1j
             else:
                 raise ValueError(f"No value supplied for variable {variable!r}")
             value *= _real_power(base, exponent)

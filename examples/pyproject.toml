@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chemql-python"
+version = "1.9.0"
+authors = [
+    { name = "Mohammad Rakibul Islam", email = "rakibulofficial1017@gmail.com" }
+]
+description = "A chemistry-focused query language and REPL"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "prompt_toolkit>=3.0",
+    "rich>=13.7",
+    "textual>=0.80",
+    "pandas>=2.0",
+    "openpyxl>=3.1",
+    "xlrd>=2.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+
+[project.scripts]
+chemql = "chemql:main"
+codecql = "chemql.codecql:main"
+codecqlx = "chemql.codecqlx:main"
+cqlbook = "chemql.cqlbook:main"
+chemql-charts = "chemql.data_analysis.visualization.main:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+chemql = [
+    "colors.json",
+	"logo64.png",
+    "logo64-macos.png",
+    "highlighting.json",
+    "data/*.json",
+    "data/THIRD_PARTY_LICENSES/*.txt",
+    "html/*.html",
+    "stdlib/**/*.cql",
+    "stdlib/*.cql",
+    "stdlib/**/*.md",
+    "stdlib/*.md",
+]

@@ -1,0 +1,227 @@
+"""Symbolic atoms (x^x, sin(x)), the imaginary unit, symbolic matrices, the generic
+identity, symbolic piecewise values, Greek assignments, derived-unit simplification,
+macros in expressions and the algebra syntax classifier."""
+import pytest
+
+import chemql
+from chemql.algebra import engine as algebra_engine, syntax
+from chemql.quantity import Quantity
+
+
+def alg(source):
+    result = algebra_engine.parse(source)
+    return algebra_engine._format_result(result) if result is not None else None
+
+
+@pytest.fixture(autouse=True)
+def _fresh_algebra_state():
+    algebra_engine.parse("reset")
+    yield
+
+
+# --- units -----------------------------------------------------------------
+
+def test_watts_times_seconds_is_joules():
+    assert str(Quantity(3, "W") * Quantity(4, "s")) == "12 J"
+
+
+@pytest.mark.parametrize("left,right,expected", [
+    ((3, "kW"), (4, "s"), "12 kJ"),
+    ((2, "V"), (3, "A"), "6 W"),
+])
+def test_products_collapse_to_derived_units(left, right, expected):
+    assert str(Quantity(*left) * Quantity(*right)) == expected
+
+
+def test_quotients_and_scales_that_do_not_collapse_are_untouched():
+    assert str(Quantity(6, "J") / Quantity(2, "s")) == "3 W"
+    assert str(Quantity(3, "W") * Quantity(4, "h")) == "12 W*h"
+    assert str(Quantity(5, "mol") / Quantity(2, "L")) == "2.5 mol/L"
+
+
+# --- symbolic powers and functions -------------------------------------------------
+
+def test_variable_exponents():
+    assert alg("x^x") == "x^x"
+    assert alg("2^x") == "2^x"
+    assert alg("x^x * x") == "x*x^x"
+    alg("let x = 3")
+    assert alg("x^x") == "27"
+
+
+def test_functions_of_variables_fold_when_assigned():
+    assert alg("sin(x)") == "sin(x)"
+    alg("let a = sin(y)")
+    alg("let y = 0")
+    assert alg("a") == "0"
+
+
+def test_derivatives_and_integrals_of_atoms():
+    assert alg("diff x: x^x") == "ln(x)*x^x + x^x"
+    assert alg("diff x: e^x") == "e^x"
+    assert alg("integrate x: e^(3x)") == "(1/3)e^(3x) + C"
+
+
+def test_equation_with_atoms_is_solved_numerically():
+    assert alg("solve 2^x = 8") == "x = 3"
+
+
+# --- imaginary unit ------------------------------------------------------------------
+
+def test_imaginary_unit():
+    assert alg("sqrt(-4)") == "2i"
+    assert alg("i^2") == "-1"
+    assert alg("i^3") == "-i"
+    assert alg("e^{i\\pi}") == "-1"
+    assert alg("abs(3+4i)") == "5"
+    assert alg("conj(3+4i)") == "3 - 4i"
+    assert alg("solve x^2 + 1 = 0") == "x = i or -i"
+
+
+def test_i_can_be_taken_by_the_user():
+    alg("let i = 5")
+    assert alg("i^2") == "25"
+
+
+# --- Greek letters -------------------------------------------------------------------
+
+def test_greek_assignment_forms():
+    assert alg("\\lambda = 4") == "λ = 4"
+    assert alg("2\\lambda") == "8"
+    alg("let \\mu = 3")
+    assert alg("\\mu^2") == "9"
+
+
+# --- matrices ------------------------------------------------------------------------
+
+def test_scalar_times_named_matrix():
+    alg("let M = \\begin{matrix}1&2\\\\3&4\\end{matrix}")
+    assert alg("3M") == "┌ 3   6  ┐\n└ 9   12 ┘"
+    assert alg("det(3M)") == "-18"
+
+
+def test_symbolic_matrix_determinant_is_an_expression():
+    alg("let A = \\begin{matrix}a&b\\\\c&d\\end{matrix}")
+    assert alg("det(A)") == "a*d - b*c"
+    assert alg("trace(A)") == "a + d"
+
+
+def test_identity_matrix_display():
+    expected = "┌ 1  0 ⋯ ┐\n│ 0  1 ⋯ │\n└ ⋮  ⋮ ⋱ ┘"
+    assert alg("I") == expected
+    assert alg("identity") == expected
+
+
+def test_identity_takes_the_size_of_its_neighbour():
+    alg("let M = [[1,2],[3,4]]")
+    assert alg("det(M - \\lambda I)") == "-2 - 5λ + λ^2"
+    assert alg("2M + I") == "┌ 3  4 ┐\n└ 6  9 ┘"
+    assert alg("det(M - x I) = 0").startswith("x = ")
+
+
+def test_identity_name_can_be_taken():
+    alg("let I = 5")
+    assert alg("I") == "5"
+
+
+# --- cases ---------------------------------------------------------------------------
+
+def test_cases_with_unknown_variable_is_shown_not_rejected():
+    source = "\\begin{cases} 1 & x > 0 \\land x < 10 \\\\ -1 & \\text{otherwise} \\end{cases}"
+    assert alg(source) == "⎧ 1   if x > 0 ∧ x < 10\n⎩ -1  otherwise"
+    alg("let x = 5")
+    assert alg(source) == "1"
+
+
+def test_piecewise_function_called_with_a_symbol():
+    alg("f(x) = {x < 0: -x, x}")
+    assert alg("f(-3)") == "3"
+    assert alg("f(y)") == "⎧ -y  if y < 0\n⎩ y   otherwise"
+
+
+# --- eval and bounds -------------------------------------------------------------------
+
+def test_symbolic_eval_and_bounds():
+    assert alg("eval x=y+1: x^2") == "y^2 + 2y + 1"
+    assert alg("integrate x from 0 to a: x^2") == "(1/3)a^3"
+
+
+# --- macros with $...$ -------------------------------------------------------------------
+
+def test_macro_inside_algebra_with_inline_math():
+    chemql.process_lines(["define half{}", "\\1 / 2", "enddefine"])
+    chemql.process_inline("algebra let v = @half{$\\frac{3}{4}$}")
+    assert chemql.process_inline("algebra v") == "3/8"
+
+
+def test_macro_in_let_uses_last_line_value():
+    chemql.process_lines(["define frac{}", "algebra \\1", "enddefine"])
+    chemql.process_inline("let w = @frac{$\\frac{3}{4}$}")
+    assert chemql.process_inline("w") == "3/4"
+
+
+# --- syntax classifier -----------------------------------------------------------------
+
+def test_syntax_kinds():
+    line = "algebra \\frac{1}{2} + \\alpha \\leq \\foo"
+    kinds = {line[a:b]: k for a, b, k in syntax.line_spans(line)}
+    assert kinds["\\frac"] == "math_command"
+    assert kinds["\\alpha"] == "math_symbol"
+    assert kinds["\\foo"] == "math_unknown"
+    assert syntax.line_spans("let x = 3") is None
+    inline = syntax.inline_math_spans("let v = @m{$\\frac{3}{4}$}")
+    assert inline[0][2] == "math_dollar"
+
+
+# --- nested risk blocks ------------------------------------------------------------------
+
+def _run_lines(lines, capsys=None):
+    import io, contextlib
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        chemql.process_lines(lines)
+    return out.getvalue().strip()
+
+
+def test_nested_risk_in_a_fix_section_keeps_its_own_fix():
+    lines = ["risk", "1/0", "fix", "risk", "1/0", "fix", 'print("Yay")', "endrisk", "endrisk"]
+    assert _run_lines(lines) == "Yay"
+
+
+def test_nested_risk_with_an_unknown_command_is_caught_by_the_inner_fix():
+    lines = ["risk", "1/0", "fix", "risk", ">", "fix", 'print("Yay")', "endrisk", "endrisk"]
+    assert _run_lines(lines) == "Yay"
+
+
+def test_nested_risk_in_the_risk_section_and_cleanups():
+    lines = ["risk", "risk", "1/0", "fix", 'print("inner fix")', "cleanup", 'print("inner cleanup")',
+             "endrisk", 'print("after inner")', "fix", 'print("outer fix")', "cleanup",
+             'print("outer cleanup")', "endrisk"]
+    assert _run_lines(lines).splitlines() == ["inner fix", "inner cleanup", "after inner", "outer cleanup"]
+
+
+# --- $...$ inline maths in ChemQL --------------------------------------------------------------
+
+def test_inline_math_is_a_number_when_it_can_be():
+    assert chemql.process_inline("$\\frac{3}{4}$") == 0.75
+    chemql.process_inline("let v = $\\frac{3}{4}$")
+    assert chemql.process_inline("v * 4") == 3
+    assert chemql.process_inline("$\\sqrt{16}$") == 4
+    assert chemql.process_inline("$$\\int_0^1 x^2 dx$$") == pytest.approx(1 / 3)
+
+
+def test_inline_math_stays_symbolic_and_shares_algebra_variables():
+    assert str(chemql.process_inline("$x^2 + 1$")) == "x^2 + 1"
+    chemql.process_inline("algebra let a = 5")
+    assert chemql.process_inline("$a^2$") == 25
+
+
+def test_inline_math_inside_expressions_and_not_inside_strings():
+    assert chemql.process_inline("$\\frac{1}{2}$ + $\\frac{1}{4}$") == 0.75
+    assert chemql.process_inline('"a $ b $ c"') == "a $ b $ c"
+    assert chemql.process_inline('"sum: ${1+1}"') == "sum: 2"
+
+
+def test_inline_math_errors_are_chemql_errors():
+    with pytest.raises(chemql.ChemQLError):
+        chemql.process_inline("$\\frac{1}{$")

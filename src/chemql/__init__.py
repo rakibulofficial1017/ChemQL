@@ -43,13 +43,14 @@ import urllib.request
 import urllib.error
 
 from . import algebra as _algebra
+from .algebra import syntax as _algebra_syntax
 from .formatter import format_source, lint_source
 from .safety import (
     SANDBOX_BLOCKED_MODULES, SEVERITIES as _SCAN_SEVERITIES, sandbox_violations, scan_archive, scan_path,
 )
 from .quantity import (
-    Quantity, UnitError, quantity as _make_quantity, parse_quantity, rewrite_quantities,
-    known_units as _known_unit_symbols,
+    Quantity, Unit, UnitError, quantity as _make_quantity, parse_quantity, rewrite_quantities,
+    known_units, unit_dimension_name, all_known_unit_symbols, known_units as _known_unit_symbols,
 )
 from .data_analysis import Spreadsheet, Vector
 from .data_analysis.visualization import (
@@ -104,7 +105,7 @@ __all__ = [
     "__version__"
 ]
 
-__version__ = "1.8.1"
+__version__ = "1.9.0"
 
 # Persistent preprocessor/function state for the current ChemQL session.
 DEFINITIONS = {}
@@ -164,6 +165,12 @@ def _split_function_arguments(source):
             continue
         if ch in ("'", '"'):
             quote = ch
+        elif ch == "$" and not double_curly_depth and not source.startswith("${", i):
+            # $\frac{3}{4}$, $a, b$ : LaTeX math is one argument, whatever it contains
+            end = source.find("$", i + 1)
+            if end > 0:
+                i = end + 1
+                continue
         elif source.startswith("{{", i):
             double_curly_depth += 1
             i += 2
@@ -187,6 +194,88 @@ def _split_function_arguments(source):
     if tail or source.strip():
         args.append(tail)
     return args
+
+
+def _split_risk_sections(body_lines):
+    """Split the lines of one risk block into its risk / fix / cleanup sections.
+
+    `fix` and `cleanup` only separate sections of *this* block: the ones that belong to a
+    nested risk ... endrisk stay inside whichever section the nested block is written in.
+    """
+    sections = {"risk": [], "fix": [], "cleanup": []}
+    section, depth = "risk", 0
+    for line in body_lines:
+        marker = line.strip().casefold()
+        if marker == "risk":
+            depth += 1
+        elif marker == "endrisk":
+            depth = max(0, depth - 1)
+        elif depth == 0 and marker in ("fix", "cleanup"):
+            section = marker
+            continue
+        sections[section].append(line)
+    return sections
+
+
+def _macro_body_lines(name, arguments):
+    """The lines of macro `name` with \\1, \\2 ... replaced by the arguments."""
+    lines = []
+    for macro_line in MACROS[name]:
+        expanded = macro_line
+        for arg_index, arg in enumerate(arguments, start=1):
+            expanded = re.sub(
+                r"\\" + str(arg_index) + r"(?!\d)",
+                lambda _match, value=arg: value,
+                expanded,
+            )
+        lines.append(_expand_definitions(expanded))
+    return lines
+
+
+def _find_macro_call(text, start=0):
+    """(begin, end, name, argument text) of the first @macro{...} in `text`, or None."""
+    for match in re.finditer(r"@(" + _DEFINITION_NAME + r")\s*\{", text[start:]):
+        name = match.group(1)
+        if name not in MACROS:
+            continue
+        begin, open_at = start + match.start(), start + match.end() - 1
+        depth, i = 0, open_at
+        while i < len(text):
+            if text[i] == "$" and not text.startswith("${", i):
+                end = text.find("$", i + 1)
+                if end > 0:
+                    i = end + 1
+                    continue
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    return begin, i + 1, name, text[open_at + 1:i]
+            i += 1
+    return None
+
+
+def _expand_inline_macros(text, depth=0):
+    """Replace @macro{args} written inside a line of maths by the macro's one-line body.
+
+    `algebra let v = @half{$\\frac{3}{4}$}` with `define half{}` / `\\1 / 2` gives
+    `algebra let v = $\\frac{3}{4}$ / 2`.
+    """
+    if depth > 20:
+        raise ChemQLError("macros expand into each other too deeply")
+    found = _find_macro_call(text)
+    while found:
+        begin, end, name, argument_text = found
+        body = [line.strip() for line in _macro_body_lines(name, _split_function_arguments(argument_text))
+                if line.strip()]
+        if len(body) != 1:
+            raise ChemQLError(
+                f"@{name} has {len(body)} lines; only one-line macros can be used inside maths")
+        replacement = _expand_inline_macros(body[0], depth + 1)
+        text = text[:begin] + replacement + text[end:]
+        found = _find_macro_call(text, begin + len(replacement))
+    return text
 
 
 def _split_keyword_argument(source):
@@ -765,6 +854,8 @@ _HELP_TOPICS = {
         "algebra \\{1,2\\} \\subset \\{1,2,3\\}   # True",
         "algebra \\forall x \\in \\{1,2,3\\}: x > 0  # True",
         "algebra \\exists x \\in \\{1,4,9\\}: x > 5  # True",
+        "algebra \\forall x \\in \\{1,2,3,4,5\\}: x > 0 \\land x < 10  # True (\\land/\\lor/\\neg combine conditions)",
+        "algebra solve \\begin{cases} x+y=3 \\\\ x-y=1 \\end{cases}  # x = 2, y = 1",
         "Supported sets: \\mathbb{N} \\mathbb{Z} \\mathbb{Z+} \\mathbb{Z-} \\mathbb{Q} \\mathbb{R} \\mathbb{C} \\mathbb{P}",
         "Supported ops:  \\in \\notin \\cup \\cap \\setminus \\triangle \\subset \\subseteq \\supset \\supseteq",
     ]),
@@ -992,8 +1083,13 @@ _STDLIB_HELP = {
             "\\\\subset / \\\\subseteq / \\\\supset / \\\\supseteq — subset / superset tests",
             "\\\\forall x \\\\in S: cond — universal quantifier over an explicit set",
             "\\\\exists x \\\\in S: cond — existential quantifier over an explicit set",
+            "Combine conditions with \\\\land (and), \\\\lor (or), \\\\neg (not); \\\\wedge/\\\\vee are aliases.",
             "Example: algebra \\\\forall x \\\\in \\\\{1,2,3\\\\}: x > 0",
             "Example: algebra \\\\exists x \\\\in \\\\{1,4,9,16\\\\}: x > 10",
+            "Example: algebra \\\\forall x \\\\in \\\\{1,2,3,4,5\\\\}: x > 0 \\\\land x < 10",
+            "Example: algebra \\\\exists x \\\\in \\\\{1,2,3\\\\}: x < 0 \\\\lor x > 2",
+            "\\\\begin{cases} ... \\\\end{cases} with no `&` column solves a system: solve "
+            "\\\\begin{cases} x+y=3 \\\\\\\\ x-y=1 \\\\end{cases}",
         ],
     ),
     "units": (
@@ -2643,12 +2739,7 @@ def _call_function(name, arguments):
                     end_risk += 1
                 if end_risk >= len(lines):
                     raise SyntaxError((f"Missing `endrisk` in function `{name}`" if NO_ANSI else f"Missing \033[1mendrisk\033[22m in function \033[1m{name}\033[22m"))
-                sections = {"risk": [], "fix": [], "cleanup": []}
-                section = "risk"
-                for risk_line in lines[i + 1:end_risk]:
-                    marker = risk_line.strip().casefold()
-                    if marker in {"fix", "cleanup"}: section = marker
-                    else: sections[section].append(risk_line)
+                sections = _split_risk_sections(lines[i + 1:end_risk])
                 try:
                     result = execute_function_lines(sections["risk"])
                     if result is not _NO_RETURN:
@@ -5818,8 +5909,13 @@ def _chemql_format_value(value, spec=""):
 
 python_globals.update({
     "Quantity": Quantity,
+    "Unit": Unit,
     "UnitError": UnitError,
+    "known_units": known_units,
+    "unit_dimension_name": unit_dimension_name,
+    "all_known_unit_symbols": all_known_unit_symbols,
     "__chemql_q": _make_quantity,
+    "__chemql_math": lambda text: _chemql_math(text),
     "__chemql_fn": _make_lambda,
     "__chemql_fnref": ChemQLFunctionRef,
     "__chemql_fmt": _chemql_format_value,
@@ -6163,6 +6259,96 @@ def _interpolate_literal(quote, body):
     if literal:
         pieces.append(_escaped_literal(quote, "".join(literal)))
     return "(" + " + ".join(pieces or [quote + quote]) + ")"
+
+
+class MathText(str):
+    """A symbolic result of $...$ (x^2 + 1, a matrix, a piecewise value ...), kept as text."""
+
+    def __repr__(self):
+        return str(self)
+
+
+def _chemql_math(text):
+    """Evaluate the maths inside $...$ with the algebra engine and return a Python value.
+
+    Numbers come back as int / float / complex (so 3/4 is 0.75 and can be used in any
+    calculation); anything that still has variables, and matrices, come back as MathText.
+    Variables are shared with the `algebra` command, so `algebra let a = 2` then `$a^2$` is 4.
+    """
+    try:
+        value = _algebra.run_value(text)
+    except _algebra.AlgebraError as error:
+        raise ChemQLError(str(error)) from None
+    return _math_to_python(value)
+
+
+def _math_to_python(value):
+    engine, helper = _algebra.engine, _algebra.helper
+    if value is None or isinstance(value, (bool, int, float, complex)):
+        return value
+    if isinstance(value, (helper.Expression, helper.Quotient)):
+        if not engine._free_names(value):
+            number = value.evaluate()
+            if isinstance(number, complex) and number.imag != 0:
+                return number
+            number = number.real if isinstance(number, complex) else number
+            number = float(number)
+            return int(number) if number.is_integer() and abs(number) < 1e15 else number
+        return MathText(str(value))
+    if isinstance(value, helper.Matrix):
+        return [[(int(v) if float(v).is_integer() else float(v)) for v in row] for row in value.matrix]
+    if isinstance(value, (engine.SymbolicMatrix, engine.IdentityMatrix)):
+        return MathText(engine._show_matrix(value))
+    return MathText(engine._format_result(value))
+
+
+def _rewrite_inline_math(code):
+    """Turn each $...$ outside strings and comments into a call that evaluates the maths.
+
+    `let v = $\\frac{3}{4}$` becomes `let v = __chemql_math("\\\\frac{3}{4}")`. `${...}` is
+    string interpolation and is left alone, as is anything inside quotes.
+    """
+    if "$" not in code:
+        return code
+    out, i, n = [], 0, len(code)
+    while i < n:
+        ch = code[i]
+        if ch in ("'", '"'):
+            if code.startswith(ch * 3, i):
+                close = code.find(ch * 3, i + 3)
+                close = n if close < 0 else close + 3
+            else:
+                close, escaped = i + 1, False
+                while close < n:
+                    c = code[close]
+                    if escaped:
+                        escaped = False
+                    elif c == "\\":
+                        escaped = True
+                    elif c == ch:
+                        break
+                    close += 1
+                close = min(close + 1, n)
+            out.append(code[i:close])
+            i = close
+            continue
+        if ch == "#":
+            end = code.find("\n", i)
+            end = n if end < 0 else end
+            out.append(code[i:end])
+            i = end
+            continue
+        if ch == "$" and not code.startswith("${", i):
+            delimiter = "$$" if code.startswith("$$", i) else "$"
+            close = code.find(delimiter, i + len(delimiter))
+            if close > 0:
+                inner = code[i + len(delimiter):close].strip()
+                out.append(f"__chemql_math({inner!r})")
+                i = close + len(delimiter)
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _rewrite_string_interpolation(code):
@@ -6650,7 +6836,7 @@ def evaluate_python(code):
     If the Python is an expression, its value is returned.
     Otherwise it is executed and None is returned.
     """
-    code = code.strip()
+    code = _rewrite_inline_math(code.strip())
     # "text"name.attr  ->  "text" + str(name.attr). Whole string literals are
     # consumed first so quote pairs are never matched from their middle (which
     # used to corrupt dictionaries such as {"a.b": 1, "a.c": 2}).
@@ -6805,6 +6991,7 @@ def is_python_block_header(text):
 
     # Quantities (5 mol), fn{...}, ${...} and name{...} calls are not Python;
     # rewrite or mask them so the header can be checked with Python's parser.
+    code = _rewrite_inline_math(code)
     code = _rewrite_string_interpolation(code)
     code = _rewrite_function_literals(code)
     code = rewrite_quantities(code, _chemql_is_variable)
@@ -7227,7 +7414,33 @@ def process_inline(text):
     # so LaTeX such as \\frac{x}{y} is not mistaken for ChemQL calls.
     algebra_source = _algebra.match_command(stripped)
     if algebra_source is not None and not _algebra_name_is_taken(stripped):
+        if "@" in algebra_source:
+            algebra_source = _expand_inline_macros(algebra_source)
         return _run_algebra_command(algebra_source)
+
+    # `let v = @someMacro{$\\frac{3}{4}$}` runs the macro and keeps the value of its last line.
+    macro_let = re.fullmatch(r"let\s+([A-Za-z_]\w*)\s*=\s*(@[A-Za-z_]\w*\s*\{.*\})", stripped, re.DOTALL)
+    if macro_let:
+        found = _find_macro_call(macro_let.group(2))
+        if found and found[0] == 0 and found[1] == len(macro_let.group(2)):
+            _, _, macro_name, argument_text = found
+            lines = [line for line in _macro_body_lines(macro_name, _split_function_arguments(argument_text))
+                     if line.strip()]
+            if not lines:
+                raise ChemQLError(f"@{macro_name} is empty")
+            if len(lines) > 1:
+                process_lines(lines[:-1])
+            value = process_inline(lines[-1])
+            temporary = "__chemql_macro_value"
+            python_globals[temporary] = value
+            try:
+                return process_inline(f"let {macro_let.group(1)} = {temporary}")
+            finally:
+                python_globals.pop(temporary, None)
+
+    # $...$ is inline maths: it evaluates through the algebra engine.
+    if "$" in stripped:
+        stripped = _rewrite_inline_math(stripped)
 
     # fn{x -> ...} values and ${...} string interpolation are expressions.
     if "fn{" in stripped or "${" in stripped:
@@ -8341,14 +8554,7 @@ def process_lines(lines):
                 end += 1
             if end >= len(lines):
                 raise SyntaxError(("Missing `endrisk`" if NO_ANSI else "Missing \033[1mendrisk\033[22m"))
-            sections = {"risk": [], "fix": [], "cleanup": []}
-            section = "risk"
-            for risk_line in lines[i + 1:end]:
-                marker = risk_line.strip().casefold()
-                if marker in {"fix", "cleanup"}:
-                    section = marker
-                else:
-                    sections[section].append(risk_line)
+            sections = _split_risk_sections(lines[i + 1:end])
             global _CHEMQL_RISK_DEPTH
             _CHEMQL_RISK_DEPTH += 1
             try:
@@ -8711,16 +8917,7 @@ def process_lines(lines):
                 if macro_call and macro_call.group(1) in MACROS:
                     macro_name = macro_call.group(1)
                     macro_args = _split_function_arguments(macro_call.group(2))
-                    expanded_lines = []
-                    for macro_line in MACROS[macro_name]:
-                        expanded = macro_line
-                        for arg_index, arg in enumerate(macro_args, start=1):
-                            expanded = re.sub(
-                                r"\\" + str(arg_index) + r"(?!\d)",
-                                lambda _match, value=arg: value,
-                                expanded,
-                            )
-                        expanded_lines.append(_expand_definitions(expanded))
+                    expanded_lines = _macro_body_lines(macro_name, macro_args)
                     process_lines(expanded_lines)
                     result = None
                 elif command.casefold().startswith("dump "):
@@ -9606,6 +9803,31 @@ def view_periodic_table():
     webbrowser.open(path.resolve().as_uri())
 
 
+_MATH_STYLE_CLASSES = {
+    "command": "class:command",
+    "math_command": "class:mathcommand", "math_symbol": "class:mathsymbol",
+    "math_env": "class:mathenv", "math_function": "class:mathfunction",
+    "math_constant": "class:mathconstant", "math_keyword": "class:mathkeyword",
+    "math_unknown": "class:mathunknown", "math_dollar": "class:mathdollar",
+    "number": "class:number", "operator": "class:operator", "delimiter": "class:delimiter",
+}
+
+
+def _math_tokens(text, start, spans):
+    """prompt_toolkit fragments for `text`, styled by the algebra syntax spans."""
+    tokens, position = [], start
+    for span_start, span_end, kind in sorted(spans):
+        if span_start < position:
+            continue
+        if span_start > position:
+            tokens.append(("", text[position:span_start]))
+        tokens.append((_MATH_STYLE_CLASSES.get(kind, ""), text[span_start:span_end]))
+        position = span_end
+    if position < len(text):
+        tokens.append(("", text[position:]))
+    return tokens
+
+
 class ChemqlLexer(Lexer):
     """Dynamic syntax highlighting for ChemQL and its interactive objects."""
 
@@ -9685,6 +9907,11 @@ class ChemqlLexer(Lexer):
             elif definition_declaration:
                 declared_name, declared_style = definition_declaration.group(1), "definition"
 
+            # `algebra ...` / `sym ...`: the rest of the line is maths, not ChemQL.
+            math_spans = _algebra_syntax.line_spans(line)
+            if math_spans is not None:
+                return _math_tokens(line, i, math_spans)
+
             while i < len(line):
                 ch = line[i]
                 if ch.isspace():
@@ -9694,6 +9921,14 @@ class ChemqlLexer(Lexer):
                     tokens.append(("", line[i:j]))
                     i = j
                     continue
+                if ch == "$" and not line.startswith("${", i):
+                    # inline maths, e.g. the argument of @someMacro{$\\frac{3}{4}$}
+                    close = line.find("$", i + 1)
+                    if close > 0:
+                        tokens.extend(_math_tokens(line[i:close + 1], 0,
+                                                   _algebra_syntax.inline_math_spans(line[i:close + 1])))
+                        i = close + 1
+                        continue
                 if line.startswith("//", i):
                     tokens.append(("class:comment", line[i:]))
                     break
@@ -9740,7 +9975,7 @@ class ChemqlLexer(Lexer):
                     i = j
                     continue
                 if ch == "@":
-                    match = re.match(r"@[A-Za-z_]\w*(?:\{[^}]*\})?", line[i:])
+                    match = re.match(r"@[A-Za-z_]\w*(?:\{[^}$]*\})?", line[i:])
                     if match:
                         value = match.group(0)
                         key = value[1:].split("{", 1)[0]
@@ -10009,6 +10244,15 @@ chemql_style = Style.from_dict({
     "macro": "ansimagenta bold",
     "definition": "ansibrightmagenta",
     "interpolation": "italic",
+    "mathcommand": "ansibrightcyan",
+    "mathsymbol": "ansibrightmagenta",
+    "mathenv": "ansibrightyellow bold",
+    "mathfunction": "ansiyellow bold",
+    "mathconstant": "ansibrightred",
+    "mathkeyword": "ansicyan",
+    "mathunknown": "ansired underline",
+    "mathdollar": "#888888 bold",
+    "delimiter": "#a0a0a0",
 })
 
 
@@ -10857,6 +11101,10 @@ def main(ANSI: bool = True):
         sys.argv = ["codecql"] + sys.argv[2:]
         codecql_main()
         return
+    if len(sys.argv) >= 2 and sys.argv[1] == "notebook":
+        from .cqlbook import main as cqlbook_main # type: ignore
+
+        sys.exit(cqlbook_main(sys.argv[2:]))
     parser = argparse.ArgumentParser(
         description=(
             "ChemQL query and chemistry language.\n"

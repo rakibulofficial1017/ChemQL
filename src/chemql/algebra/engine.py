@@ -42,16 +42,30 @@ More LaTeX (see `help latex`): \\sin^2 x, \\sin^{-1}(x), \\sinh, \\sech, \\arcsi
 Environments: matrix/pmatrix/bmatrix/vmatrix/array, cases (piecewise), align/gather (systems).
 Absolute values support solving, differentiation, evaluation, and supported integrals.
 Finite sums/products require integer constant bounds; their summands may contain variables.
-Trigonometric and logarithmic commands currently evaluate numeric arguments and built-in pi/e.
+Anything that can be a number can also be a variable: x^x, 2^x, e^(a*x), sin(x), ln(x + 1),
+x!, (x + 1)^(1/2) stay symbolic and fold into numbers once the variables have values. They
+can be differentiated, evaluated, and (for simple forms such as sin(2x), e^(3x), 2^x) integrated;
+equations containing them are solved numerically for one variable between -10 and 10.
 
 Division by a sum gives a rational function: (x^2-1)/(x-1) -> x + 1,
 1/(x+1) + 1/(x-1) -> 2x/(x^2 - 1). Common factors are cancelled.
 
 pi (also π) and e are predefined constants; `let e = ...` or `unset e` frees the name.
+i is the imaginary unit: sqrt(-4) = 2i, i^2 = -1, 1/(1 + i), e^(i*pi) = -1, Re(z), Im(z),
+conj(z), abs(z). `let i = ...` (or using i as a function parameter) gives the name back to you.
+`\\lambda = 4` and `let \\lambda = 4` set a Greek-letter variable; \\lambda I is λ times I.
 
 Powers may be integers, decimals or fractions: x^0.2, x^(1/3), 2x^-0.5.
 Postfix ! is factorial; postfix % means percentage (50% = 0.5).
-Piecewise functions: f(x) = {x < 0: -x, x >= 0: x, 0}.
+Piecewise functions: f(x) = {x < 0: -x, x >= 0: x, 0}. A cases environment whose conditions
+mention a variable without a value is shown as a piecewise expression
+(\\begin{cases} 1 & x > 0 \\land x < 10 \\\\ -1 & \\text{otherwise} \\end{cases}).
+Matrix entries may be variables ([[a, b], [c, d]]); det(A) is then an expression, and inv(A),
+A*B, A^n stay symbolic. Numbers, variables and matrices multiply by juxtaposition (3M, x A, λ I).
+I (or identity) is the identity matrix of any size: it prints as
+    ┌ 1  0 ⋯ ┐ / │ 0  1 ⋯ │ / └ ⋮  ⋮ ⋱ ┘
+and takes its size from the matrix it meets, so det(A - \\lambda I) = 0 gives the eigenvalues
+of A. I_3 or identity(3) is a 3x3 identity. `let I = ...` gives the name back to you.
 Matrices accept LaTeX \\begin{matrix}1 & 2 \\\\ 3 & 4\\end{matrix}.
 Assignments are symbolic and are substituted when later expressions are parsed.
 """
@@ -77,20 +91,24 @@ _PLOT_COUNTER = itertools.count(1)
 
 def before_plot() -> None:
     """Hook called before a plot is written and opened (ChemQL uses it for sandbox checks)."""
-MATRICES: dict[str, helper.Matrix] = {}
+MATRICES: dict = {}   # name -> helper.Matrix | SymbolicMatrix | IdentityMatrix
 PIECEWISE_FUNCTIONS: dict[str, tuple[list[str], list[tuple[str, str]], str]] = {}
 
 
 _NAME_PATTERN = re.compile(r"[^\W\d]\w*")
 
 _PREDEFINED = {"pi": helper.pi_constant, "π": helper.pi_constant, "e": helper.e_constant}
-_builtin_names: set[str] = set(_PREDEFINED)
+_IMAGINARY_NAME = "i"
+_builtin_names: set[str] = set(_PREDEFINED) | {_IMAGINARY_NAME}
+helper.BUILTIN_NAMES = _builtin_names
+_shadowed: set[str] = set()     # function parameters being parsed: `i` is theirs, not sqrt(-1)
 
 
 def _refresh_constants() -> None:
     """(Re)compute pi and e at the current precision unless the user took the name."""
     for name in _builtin_names:
-        ENVIRONMENT[name] = helper.Expression([helper.Term(_PREDEFINED[name]())])
+        if name in _PREDEFINED:
+            ENVIRONMENT[name] = helper.Expression([helper.Term(_PREDEFINED[name]())])
 
 
 _refresh_constants()
@@ -112,10 +130,61 @@ def _power_expression(
     return expression ** exponent
 
 
+_keeping_constants = False
+
+
+def _set_keeping(value: bool) -> None:
+    global _keeping_constants
+    _keeping_constants = value
+
+
+def _imaginary_free() -> bool:
+    """True while `i` means sqrt(-1): nobody has assigned it or used it as a parameter."""
+    return (_IMAGINARY_NAME in _builtin_names and _IMAGINARY_NAME not in ENVIRONMENT
+            and _IMAGINARY_NAME not in MATRICES and _IMAGINARY_NAME not in _shadowed)
+
+
+def _reduce_imaginary(expression):
+    """Apply i^2 = -1: every power of i collapses to 1, i, -1 or -i."""
+    if isinstance(expression, helper.Quotient):
+        return _rationalize_quotient(expression.numerator, expression.denominator)
+    if _IMAGINARY_NAME not in expression.variables or not _imaginary_free():
+        return expression
+    terms = []
+    for term in expression.terms:
+        power = term.variables.get(_IMAGINARY_NAME)
+        if power is None:
+            terms.append(term)
+            continue
+        if not isinstance(power, int):
+            terms.append(term)
+            continue
+        remainder = power % 4
+        variables = {k: v for k, v in term.variables.items() if k != _IMAGINARY_NAME}
+        if remainder in (1, 3):
+            variables[_IMAGINARY_NAME] = 1
+        coefficient = -term.coefficient if remainder in (2, 3) else term.coefficient
+        terms.append(helper.Term(coefficient, variables))
+    return helper.Expression(terms)
+
+
+def _rationalize(quotient):
+    """Clear i from a denominator: n/(a + b*i) = n(a - b*i)/(a^2 + b^2)."""
+    denominator = quotient.denominator
+    if _IMAGINARY_NAME not in denominator.variables or not _imaginary_free():
+        return helper.divide(quotient.numerator, quotient.denominator)
+    real = helper.Expression([t for t in denominator.terms if _IMAGINARY_NAME not in t.variables])
+    imaginary = helper.Expression([t for t in denominator.terms if _IMAGINARY_NAME in t.variables])
+    conjugate = real - imaginary
+    top = _reduce_imaginary(quotient.numerator * conjugate)
+    bottom = _reduce_imaginary(denominator * conjugate)
+    return helper.divide(top, bottom)
+
+
 def _substitute(expression: helper.Expression, stack: tuple[str, ...] = ()) -> helper.Expression:
     """Expand assigned variables without mutating the stored expressions."""
     if isinstance(expression, helper.Quotient):
-        return helper.divide(
+        return _rationalize_quotient(
             _substitute(expression.numerator, stack),
             _substitute(expression.denominator, stack),
         )
@@ -126,9 +195,24 @@ def _substitute(expression: helper.Expression, stack: tuple[str, ...] = ()) -> h
         expanded = helper.Expression([helper.Term(term.coefficient, {})])
         for name, exponent in term.variables.items():
             atom_argument = helper.abs_argument(name)
-            if atom_argument is not None and name not in ENVIRONMENT:
+            if name == _IMAGINARY_NAME and _imaginary_free():
+                factor = helper.Expression([helper.Term(helper.Constant("1"), {name: exponent})])
+            elif name in helper._ATOMS and name not in ENVIRONMENT:
+                replacement = helper.rebuild_atom(name, lambda part: _substitute(part, stack))
+                if (_free_names(replacement) - ({_IMAGINARY_NAME} if _imaginary_free() else set())
+                        and not _keeping_constants):
+                    # still symbolic: show e^x and sin(pi*x), not 2.71828...^x
+                    _set_keeping(True)
+                    try:
+                        replacement = helper.rebuild_atom(name, lambda part: _substitute(part, stack))
+                    finally:
+                        _set_keeping(False)
+                factor = _power_expression(replacement, exponent)
+            elif atom_argument is not None and name not in ENVIRONMENT:
                 replacement = helper.absolute_value(_substitute(atom_argument, stack))
                 factor = _power_expression(replacement, exponent)
+            elif _keeping_constants and name in _PREDEFINED and name in _builtin_names:
+                factor = helper.Expression([helper.Term(helper.Constant("1"), {name: exponent})])
             elif name in ENVIRONMENT:
                 if name in stack:
                     cycle = " -> ".join((*stack, name))
@@ -142,7 +226,16 @@ def _substitute(expression: helper.Expression, stack: tuple[str, ...] = ()) -> h
             expanded = expanded * factor
         result = result + expanded
 
-    return helper.simplify_abs(result)
+    return helper.simplify_abs(_reduce_imaginary(result))
+
+
+def _rationalize_quotient(numerator, denominator):
+    if isinstance(denominator, helper.Quotient) or isinstance(numerator, helper.Quotient):
+        return helper.divide(numerator, denominator)
+    numerator, denominator = _reduce_imaginary(numerator), _reduce_imaginary(denominator)
+    if _IMAGINARY_NAME in denominator.variables and _imaginary_free() and denominator.terms:
+        return _rationalize(helper.Quotient(numerator, denominator))
+    return helper.divide(numerator, denominator)
 
 
 def _vector_literal(source: str):
@@ -235,6 +328,8 @@ def _parse_assignment(source: str):
         raise helper.ExpressionSyntaxError("assignment must use: let name = expression")
 
     names_text, expression_text = assignment.split("=", 1)
+    if "\\" in names_text:
+        names_text = helper.translate_input(names_text)     # let \lambda = 4
     names = [name.strip() for name in names_text.split(",")]
     if not names or any(not _NAME_PATTERN.fullmatch(name) for name in names):
         raise helper.ExpressionSyntaxError("assignment contains an invalid variable name")
@@ -282,10 +377,14 @@ def _parse_unset(match: re.Match):
 _COMMAND_PATTERN = re.compile(r"(diff|integrate|eval)\s+([^:]*?)\s*:\s*(.+)", re.DOTALL)
 
 
+class NotANumber(helper.ExpressionSyntaxError):
+    """An expression still contains variables where a number was needed."""
+
+
 def _constant_float(text: str) -> float:
     value = _substitute(helper.parse_expression(text))
-    if value.variables:
-        raise helper.ExpressionSyntaxError(f"{text!r} is not a number")
+    if _free_names(value):
+        raise NotANumber(f"{text!r} is not a number")
     return float(value.evaluate())
 
 
@@ -310,6 +409,19 @@ def _eval_assignments(arguments: str) -> dict:
             raise helper.ExpressionSyntaxError("usage: eval x=2, y=3: expression")
         values[name.strip()] = _constant_float(value_text)
     return values
+
+
+def _symbolic_assignments(arguments: str):
+    """`eval x=y+1: ...` with a value that has variables: the values as expressions, else None."""
+    values, symbolic = {}, False
+    for assignment in filter(None, (a.strip() for a in arguments.split(","))):
+        name, sep, value_text = assignment.partition("=")
+        if not sep or not _NAME_PATTERN.fullmatch(name.strip()):
+            raise helper.ExpressionSyntaxError("usage: eval x=2, y=3: expression")
+        value = _substitute(helper.parse_expression(value_text))
+        symbolic = symbolic or bool(_free_names(value))
+        values[name.strip()] = value
+    return values if symbolic else None
 
 
 def _tree_derivative(arguments: str, expression_text: str):
@@ -357,6 +469,9 @@ def _parse_command(match: re.Match):
             return expression
         return f"{expression.integrate(name)} + C"
 
+    symbolic = _symbolic_assignments(arguments)
+    if symbolic is not None:
+        return _substitute(helper._substitute_variables(expression, symbolic))
     values = _eval_assignments(arguments)
     return helper._clean_number(complex(expression.evaluate(values)))
 
@@ -388,7 +503,18 @@ def _check_singularities(expression, name: str, low: float, high: float) -> None
 
 
 def _definite_integral(expression, name: str, lower_text: str, upper_text: str):
-    low, high = _constant_float(lower_text), _constant_float(upper_text)
+    try:
+        low, high = _constant_float(lower_text), _constant_float(upper_text)
+    except NotANumber:
+        # a symbolic bound: F(b) - F(a)
+        antiderivative = expression.integrate(name)
+        if isinstance(antiderivative, helper.Antiderivative):
+            raise helper.ExpressionSyntaxError(
+                "this integral needs numeric bounds (its antiderivative contains ln or atan)")
+        upper = _substitute(helper.parse_expression(upper_text))
+        lower = _substitute(helper.parse_expression(lower_text))
+        return _substitute(helper._substitute_variables(antiderivative, {name: upper})
+                           - helper._substitute_variables(antiderivative, {name: lower}))
     if low == high:
         return 0
     _check_singularities(expression, name, min(low, high), max(low, high))
@@ -465,6 +591,8 @@ def _remember(result) -> None:
             ENVIRONMENT["ans"] = list(result)
         elif isinstance(result, (helper.Expression, helper.Quotient)):
             ENVIRONMENT["ans"] = result
+        elif isinstance(result, (PiecewiseResult, complex)):
+            return
         elif isinstance(result, (int, float)) and not isinstance(result, bool):
             ENVIRONMENT["ans"] = _scalar_constant(result)
         else:
@@ -675,7 +803,8 @@ def _vars_command() -> str:
         shown = _display_list(value) if isinstance(value, list) else str(value)
         lines.append(f"{name} = {shown}")
     for name, matrix in MATRICES.items():
-        lines.append(f"{name} = matrix {matrix.rows}x{matrix.cols}\n{_show_matrix(matrix)}")
+        size = "identity" if isinstance(matrix, IdentityMatrix) else f"matrix {matrix.rows}x{matrix.cols}"
+        lines.append(f"{name} = {size}\n{_show_matrix(matrix)}")
     for name, (params, body) in helper.FUNCTIONS.items():
         lines.append(f"{name}({', '.join(params)}) = {body}")
     for name, (params, branches, default) in PIECEWISE_FUNCTIONS.items():
@@ -691,6 +820,7 @@ def _reset_command() -> str:
     helper.FUNCTIONS.clear()
     PIECEWISE_FUNCTIONS.clear()
     _builtin_names.update(_PREDEFINED)
+    _builtin_names.add(_IMAGINARY_NAME)
     _refresh_constants()
     return "all variables, functions and matrices cleared"
 
@@ -972,16 +1102,105 @@ _COMPARISONS = {
 }
 
 
-def _condition_holds(condition: str, value_of) -> bool:
-    """Check `a < b` or a chain such as `0 <= x < 1` (every link must hold)."""
+def _condition_holds(condition: str, value_of):
+    """Check `a < b` or a chain such as `0 <= x < 1` (every link must hold).
+
+    True or False, or None when a side still contains variables.
+    """
     parts = _COMPARISON_SPLIT.split(condition)
     if len(parts) < 3 or any(not part.strip() for part in parts[0::2]):
         raise helper.ExpressionSyntaxError("piecewise conditions need =, <, <=, >, >= or !=")
-    operands = [value_of(part.strip()) for part in parts[0::2]]
+    try:
+        operands = [value_of(part.strip()) for part in parts[0::2]]
+    except NotANumber:
+        return None
     return all(
         _COMPARISONS[op](left, right)
         for left, op, right in zip(operands, parts[1::2], operands[1:])
     )
+
+
+_LOGIC_OR = re.compile(r"\\(?:lor|vee)(?![A-Za-z])")
+_LOGIC_AND = re.compile(r"\\(?:land|wedge)(?![A-Za-z])")
+_LOGIC_NOT = re.compile(r"\\(?:neg|lnot)(?![A-Za-z])")
+
+
+def _split_on_connective(text: str, connective: re.Pattern) -> list[str]:
+    """Split `text` on `connective`, but only outside of parentheses."""
+    parts, depth, start, i = [], 0, 0, 0
+    while i < len(text):
+        char = text[i]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif depth == 0:
+            match = connective.match(text, i)
+            if match:
+                parts.append(text[start:i])
+                i = start = match.end()
+                continue
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _decide(condition: str, value_of):
+    r"""Evaluate a condition built from one or more comparisons combined with
+    \land/\wedge (and), \lor/\vee (or), \neg/\lnot (not) and parentheses for
+    grouping, e.g. "x > 0 \land x < 10" or "x < 0 \lor x > 100". \lor has the
+    lower precedence, matching ordinary boolean-algebra convention.
+
+    The answer is True, False, or None when it depends on a variable that has no value
+    (three-valued logic: False and anything is False, True or anything is True).
+    """
+    condition = condition.strip()
+
+    or_terms = _split_on_connective(condition, _LOGIC_OR)
+    if len(or_terms) > 1:
+        verdicts = [_decide(term, value_of) for term in or_terms]
+        return True if True in verdicts else (None if None in verdicts else False)
+
+    and_terms = _split_on_connective(condition, _LOGIC_AND)
+    if len(and_terms) > 1:
+        verdicts = [_decide(term, value_of) for term in and_terms]
+        return False if False in verdicts else (None if None in verdicts else True)
+
+    term = condition.strip()
+    negate = False
+    while True:
+        match = _LOGIC_NOT.match(term)
+        if not match:
+            break
+        negate = not negate
+        term = term[match.end():].strip()
+
+    result = None
+    if term.startswith("(") and term.endswith(")"):
+        depth = 0
+        wraps_whole_term = True
+        for index, char in enumerate(term):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0 and index != len(term) - 1:
+                    wraps_whole_term = False
+                    break
+        if wraps_whole_term:
+            result = _decide(term[1:-1], value_of)
+            return result if (result is None or not negate) else not result
+
+    result = _condition_holds(term, value_of)
+    return result if (result is None or not negate) else not result
+
+
+def _evaluate_logical_condition(condition: str, value_of) -> bool:
+    """`_decide`, for callers that need a definite answer."""
+    result = _decide(condition, value_of)
+    if result is None:
+        raise NotANumber(f"{condition.strip()!r} depends on a variable that has no value")
+    return result
 
 
 def _split_top_level(text: str) -> list[str]:
@@ -1005,7 +1224,13 @@ def _free_names(expression) -> set[str]:
     names: set[str] = set()
     for name in expression.variables:
         argument = helper.abs_argument(name)
-        names |= _free_names(argument) if argument is not None else {name}
+        if argument is not None:
+            names |= _free_names(argument)
+        elif name in helper._ATOMS:
+            for child in helper._atom_children(name):
+                names |= _free_names(child)
+        else:
+            names.add(name)
     return names
 
 
@@ -1056,7 +1281,7 @@ def _plot_series(text: str):
                 argument_values[param] = numeric.real
 
             for condition, branch_expression in branches:
-                matched = _condition_holds(condition, lambda text: _constant_float_with_env(text, argument_values))
+                matched = _evaluate_logical_condition(condition, lambda text: _constant_float_with_env(text, argument_values))
                 if matched:
                     return _substitute_with_env(branch_expression, argument_values).evaluate()
             return _substitute_with_env(default, argument_values).evaluate()
@@ -1169,6 +1394,8 @@ _HELP = {
   Environments  matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix smallmatrix array -> matrices
                 cases   f(x) = \\begin{cases} -x & x < 0 \\\\ x & \\text{otherwise} \\end{cases}
                          (no `otherwise` row: the last row also covers everything left over)
+                         rows with no `&` column are a system instead, e.g. solve
+                         \\begin{cases} x + y = 3 \\\\ x - y = 1 \\end{cases}  ->  x = 2, y = 1
                 align aligned gather split ... -> one statement per row; equations form a system
                 equation displaymath -> just the content
   One line      write \\begin{name} ... \\end{name} on a single line""",
@@ -1229,7 +1456,14 @@ _HELP = {
   Quantifiers (over explicit sets)
     \\forall x \\in \\{1,2,3\\}: x > 0        True  (all elements satisfy)
     \\exists x \\in \\{1,4,9,16\\}: x > 10    True  (some element satisfies)
-    \\forall x \\in \\{-1,0,1\\}: x^2 >= 0    True""",
+    \\forall x \\in \\{-1,0,1\\}: x^2 >= 0    True
+
+  Combine several conditions with \\land (and), \\lor (or), \\neg (not);
+  \\wedge/\\vee are accepted as aliases, and parentheses group conditions.
+  \\land binds tighter than \\lor, as usual.
+    \\forall x \\in \\{1,2,3,4,5\\}: x > 0 \\land x < 10   True
+    \\exists x \\in \\{1,2,3\\}: x < 0 \\lor x > 2         True
+    \\forall x \\in \\{1,2,3\\}: \\neg (x > 5)              True""",
     "set theory": """See `algebra help sets`""",
     "membership": """See `algebra help sets`""",
 }
@@ -1249,11 +1483,194 @@ def _help_command(topic: str) -> str:
 
 _MATRIX_FUNCS = ("det", "inv", "transpose", "trace", "identity", "linsolve")
 _MATRIX_ASSIGN = re.compile(r"(let|matrix|mat)\s+([^\W\d]\w*)\s*=\s*(.+)", re.DOTALL | re.IGNORECASE)
+_SIZED_IDENTITY = re.compile(r"I_\{?(\d+)\}?")
+_SYMBOLIC_DET_LIMIT = 6
+_SYMBOLIC_INVERSE_LIMIT = 4
 
 
-def _show_matrix(matrix: helper.Matrix) -> str:
+# --- values a matrix expression can take ------------------------------------
+#   float                     a number
+#   Expression / Quotient     a symbolic scalar (x, a + b, λ ...)
+#   helper.Matrix             a matrix of numbers
+#   SymbolicMatrix            a matrix with at least one variable in it
+#   IdentityMatrix            the identity of whatever size the other operand has
+
+def _is_scalar(value) -> bool:
+    return isinstance(value, (int, float, helper.Expression, helper.Quotient)) \
+        and not isinstance(value, bool)
+
+
+def _is_symbolic(value) -> bool:
+    return isinstance(value, (helper.Expression, helper.Quotient))
+
+
+def _as_expression(value):
+    if _is_symbolic(value):
+        return value
+    return _scalar_constant(value)
+
+
+def _simplify_scalar(value):
+    """A symbolic scalar without variables becomes a plain number again."""
+    if isinstance(value, helper.Expression) and not _free_names(value) \
+            and helper._IMAGINARY not in value.variables:
+        try:
+            return float(value.evaluate())
+        except (ValueError, TypeError, KeyError):
+            return value
+    if isinstance(value, helper.Quotient) and not value.variables:
+        return float(value.evaluate())
+    return value
+
+
+def _scalar_mul(a, b):
+    if not (_is_symbolic(a) or _is_symbolic(b)):
+        return a * b
+    return _simplify_scalar(_as_expression(a) * _as_expression(b))
+
+
+def _scalar_add(a, b, sign=1):
+    if not (_is_symbolic(a) or _is_symbolic(b)):
+        return a + sign * b
+    left, right = _as_expression(a), _as_expression(b)
+    return _simplify_scalar(left + right if sign == 1 else left - right)
+
+
+def _scalar_div(a, b):
+    if not (_is_symbolic(a) or _is_symbolic(b)):
+        if b == 0:
+            raise ZeroDivisionError("division by zero")
+        return a / b
+    return _simplify_scalar(helper.divide(_as_expression(a), _as_expression(b)))
+
+
+class SymbolicMatrix:
+    """A matrix whose entries are symbolic expressions (some contain variables)."""
+
+    def __init__(self, rows):
+        self.matrix = [[_as_expression(value) for value in row] for row in rows]
+        self.rows, self.cols = len(self.matrix), len(self.matrix[0])
+        if any(len(row) != self.cols for row in self.matrix):
+            raise ValueError("matrix rows must all have the same length")
+
+    @property
+    def data(self):
+        return [value for row in self.matrix for value in row]
+
+    def issquare(self):
+        return self.rows == self.cols
+
+    def astransposed(self):
+        return SymbolicMatrix([[self.matrix[r][c] for r in range(self.rows)] for c in range(self.cols)])
+
+    def map(self, function):
+        return SymbolicMatrix([[function(value) for value in row] for row in self.matrix])
+
+    def determinant(self):
+        if not self.issquare():
+            raise ValueError("determinant requires a square matrix")
+        if self.rows > _SYMBOLIC_DET_LIMIT:
+            raise ValueError(f"symbolic determinants are limited to {_SYMBOLIC_DET_LIMIT}x{_SYMBOLIC_DET_LIMIT}")
+        return _simplify_scalar(_laplace(self.matrix))
+
+    def inverse(self):
+        if not self.issquare():
+            raise ValueError("inverse requires a square matrix")
+        if self.rows > _SYMBOLIC_INVERSE_LIMIT:
+            raise ValueError(f"symbolic inverses are limited to {_SYMBOLIC_INVERSE_LIMIT}x{_SYMBOLIC_INVERSE_LIMIT}")
+        determinant = _laplace(self.matrix)
+        if isinstance(determinant, helper.Expression) and not determinant.terms:
+            raise ValueError("matrix is singular and cannot be inverted")
+        n = self.rows
+        if n == 1:
+            return SymbolicMatrix([[helper.divide(_scalar_constant(1), self.matrix[0][0])]])
+        cofactors = [[
+            _laplace(_minor(self.matrix, r, c)) * _scalar_constant(-1 if (r + c) % 2 else 1)
+            for c in range(n)] for r in range(n)]
+        return SymbolicMatrix([[helper.divide(cofactors[c][r], determinant) for c in range(n)]
+                               for r in range(n)])
+
+    def trace(self):
+        if not self.issquare():
+            raise ValueError("trace requires a square matrix")
+        total = self.matrix[0][0]
+        for index in range(1, self.rows):
+            total = total + self.matrix[index][index]
+        return _simplify_scalar(total)
+
+
+def _minor(grid, row, column):
+    return [[value for c, value in enumerate(line) if c != column]
+            for r, line in enumerate(grid) if r != row]
+
+
+def _laplace(grid):
+    """Determinant by cofactor expansion along the first row (entries are expressions)."""
+    n = len(grid)
+    if n == 1:
+        return grid[0][0]
+    if n == 2:
+        return grid[0][0] * grid[1][1] - grid[0][1] * grid[1][0]
+    total = _scalar_constant(0)
+    for column, value in enumerate(grid[0]):
+        if isinstance(value, helper.Expression) and not value.terms:
+            continue
+        term = value * _laplace(_minor(grid, 0, column))
+        total = total - term if column % 2 else total + term
+    return total
+
+
+class IdentityMatrix:
+    """The identity matrix of no particular size: `I`, 3I, λI ..."""
+
+    def __init__(self, scale=1):
+        self.scale = scale
+
+    def __str__(self):
+        shown = _scalar_text(self.scale)
+        width = max(len(shown), 1)
+        pad = lambda text: f"{text:^{width}}"
+        diagonal, zero = pad(shown), pad("0")
+        return "\n".join((
+            f"┌ {diagonal}  {zero} ⋯ ┐",
+            f"│ {zero}  {diagonal} ⋯ │",
+            f"└ {pad('⋮')}  {pad('⋮')} ⋱ ┘",
+        ))
+
+
+def _scalar_text(value) -> str:
+    if _is_symbolic(value):
+        return str(value)
+    if isinstance(value, complex):
+        return _complex_text(value)
+    return _number_text(value)
+
+
+def _is_matrix(value) -> bool:
+    return isinstance(value, (helper.Matrix, SymbolicMatrix, IdentityMatrix))
+
+
+def _show_matrix(matrix) -> str:
+    if isinstance(matrix, IdentityMatrix):
+        return str(matrix)
+    if isinstance(matrix, SymbolicMatrix):
+        return str(helper.Matrix(matrix.rows, matrix.cols, [str(v) for v in matrix.data]))
     display = helper.Matrix(matrix.rows, matrix.cols, [_number_text(v) for v in matrix.data])
     return str(display)
+
+
+def _make_matrix(rows):
+    """A numeric Matrix when every entry is a number, else a SymbolicMatrix."""
+    if any(_is_symbolic(value) for row in rows for value in row):
+        return SymbolicMatrix(rows)
+    return helper.Matrix(rows)
+
+
+def _promote(matrix):
+    """The symbolic version of a numeric matrix."""
+    if isinstance(matrix, helper.Matrix):
+        return SymbolicMatrix(matrix.matrix)
+    return matrix
 
 
 def _looks_like_matrix(text: str) -> bool:
@@ -1261,7 +1678,17 @@ def _looks_like_matrix(text: str) -> bool:
         return True
     if re.search(rf"\b(?:{'|'.join(_MATRIX_FUNCS)})\s*\(", text):
         return True
-    return any(name in MATRICES for name in re.findall(r"[^\W\d]\w*", text))
+    if re.search(r"(?<![\w.])identity(?![\w(])", text) and "identity" not in ENVIRONMENT:
+        return True
+    names = re.findall(r"[^\W\d]\w*", text)
+    if any(name in MATRICES for name in names):
+        return True
+    return _identity_free() and any(name == "I" or _SIZED_IDENTITY.fullmatch(name) for name in names)
+
+
+def _identity_free() -> bool:
+    """`I` is the identity matrix until the user gives it a value of their own."""
+    return "I" not in ENVIRONMENT and "I" not in MATRICES and "I" not in _shadowed
 
 
 class _MatrixParser:
@@ -1305,12 +1732,17 @@ class _MatrixParser:
 
     def _product(self):
         left = self._power()
-        while self._peek() in ("*", "/", "@"):
-            op = self.text[self.pos]
-            self.pos += 1
-            right = self._power()
-            left = _matrix_divide(left, right) if op == "/" else _matrix_multiply(left, right)
-        return left
+        while True:
+            char = self._peek()
+            if char in ("*", "/", "@"):
+                self.pos += 1
+                right = self._power()
+                left = _matrix_divide(left, right) if char == "/" else _matrix_multiply(left, right)
+            elif char and (char.isalnum() or char in "_([." or char.isalpha()):
+                # implicit multiplication: 3M, 2(A + B), λ I, M x
+                left = _matrix_multiply(left, self._power())
+            else:
+                return left
 
     def _power(self):
         base = self._unary()
@@ -1319,12 +1751,12 @@ class _MatrixParser:
             if self.text.startswith("T", self.pos) and not (
                     self.pos + 1 < len(self.text) and self.text[self.pos + 1].isalnum()):
                 self.pos += 1
-                return _expect_matrix(base, "transpose").astransposed()
+                return _transpose(_expect_matrix(base, "transpose"))
             negative = self._take("-")
             exponent = self._primary()
-            if isinstance(exponent, helper.Matrix):
+            if _is_matrix(exponent):
                 raise helper.ExpressionSyntaxError("a matrix cannot be an exponent")
-            return _matrix_power(base, -exponent if negative else exponent)
+            return _matrix_power(base, _scalar_mul(-1, exponent) if negative else exponent)
         return base
 
     def _unary(self):
@@ -1364,9 +1796,16 @@ class _MatrixParser:
             return _matrix_function(word, arguments)
         if word in MATRICES:
             return MATRICES[word]
-        return _constant_float(word)
+        if word == "identity" and word not in ENVIRONMENT:
+            return IdentityMatrix()
+        if word == "I" and _identity_free():
+            return IdentityMatrix()
+        sized = _SIZED_IDENTITY.fullmatch(word) if _identity_free() else None
+        if sized:
+            return helper.Matrix.identity(int(sized.group(1)))
+        return _scalar_of(word)
 
-    def _literal(self) -> helper.Matrix:
+    def _literal(self):
         self._expect("[")
         if self._peek() == "[":
             rows = []
@@ -1377,18 +1816,18 @@ class _MatrixParser:
                 if not self._take(","):
                     break
             self._expect("]")
-            return helper.Matrix(rows)
+            return _make_matrix(rows)
         row = self._entries()
         self._expect("]")
-        return helper.Matrix([row])
+        return _make_matrix([row])
 
-    def _entries(self) -> list[float]:
+    def _entries(self) -> list:
         entries = [self._entry()]
         while self._take(","):
             entries.append(self._entry())
         return entries
 
-    def _entry(self) -> float:
+    def _entry(self):
         self._peek()
         start, depth = self.pos, 0
         while self.pos < len(self.text):
@@ -1407,59 +1846,145 @@ class _MatrixParser:
         text = self.text[start:self.pos].strip()
         if not text:
             raise helper.ExpressionSyntaxError("empty matrix entry")
-        return _constant_float(text)
+        return _scalar_of(text)
 
 
-def _expect_matrix(value, what: str) -> helper.Matrix:
-    if not isinstance(value, helper.Matrix):
+def _scalar_of(text: str):
+    """A number when `text` is one, else the symbolic expression (x, a + b, λ^2 ...)."""
+    value = _substitute(helper.parse_expression(text))
+    return _simplify_scalar(value)
+
+
+def _expect_matrix(value, what: str):
+    if not _is_matrix(value):
         raise helper.ExpressionSyntaxError(f"{what} needs a matrix")
     return value
 
 
+def _with_identity(matrix, scale, sign):
+    """matrix + sign * scale * I, taking the size from `matrix`."""
+    if not matrix.issquare():
+        raise ValueError("an identity matrix can only be added to a square matrix")
+    rows = [list(row) for row in matrix.matrix]
+    for index in range(matrix.rows):
+        rows[index][index] = _scalar_add(rows[index][index], scale, sign)
+    return _make_matrix(rows)
+
+
 def _matrix_add(a, b, op: str):
     sign = 1 if op == "+" else -1
+    if _is_scalar(a) and _is_scalar(b):
+        return _scalar_add(a, b, sign)
+    if _is_scalar(a) or _is_scalar(b):
+        raise ValueError("cannot add a number and a matrix")
+    if isinstance(a, IdentityMatrix) and isinstance(b, IdentityMatrix):
+        return IdentityMatrix(_scalar_add(a.scale, b.scale, sign))
+    if isinstance(a, IdentityMatrix):
+        return _with_identity(_negate(b) if sign == -1 else b, a.scale, 1)
+    if isinstance(b, IdentityMatrix):
+        return _with_identity(a, b.scale, sign)
     if isinstance(a, helper.Matrix) and isinstance(b, helper.Matrix):
         return a + b if sign == 1 else a - b
-    if isinstance(a, helper.Matrix) or isinstance(b, helper.Matrix):
-        raise ValueError("cannot add a number and a matrix")
-    return a + sign * b
+    a, b = _promote(a), _promote(b)
+    if (a.rows, a.cols) != (b.rows, b.cols):
+        raise ValueError("matrix dimensions must match for " + ("addition" if sign == 1 else "subtraction"))
+    return _make_matrix([[_scalar_add(x, y, sign) for x, y in zip(ra, rb)]
+                         for ra, rb in zip(a.matrix, b.matrix)])
+
+
+def _negate(matrix):
+    return _matrix_multiply(-1.0, matrix)
 
 
 def _matrix_multiply(a, b):
+    if _is_scalar(a) and _is_scalar(b):
+        return _scalar_mul(a, b)
+    if _is_scalar(a) or _is_scalar(b):
+        factor, matrix = (a, b) if _is_scalar(a) else (b, a)
+        if isinstance(matrix, IdentityMatrix):
+            return IdentityMatrix(_scalar_mul(matrix.scale, factor))
+        if isinstance(matrix, helper.Matrix) and not _is_symbolic(factor):
+            return matrix * factor
+        grid = _promote(matrix).matrix
+        return _make_matrix([[_scalar_mul(v, factor) for v in row] for row in grid])
+    if isinstance(a, IdentityMatrix) and isinstance(b, IdentityMatrix):
+        return IdentityMatrix(_scalar_mul(a.scale, b.scale))
+    if isinstance(a, IdentityMatrix):
+        return _matrix_multiply(a.scale, b)
+    if isinstance(b, IdentityMatrix):
+        return _matrix_multiply(b.scale, a)
     if isinstance(a, helper.Matrix) and isinstance(b, helper.Matrix):
         return a @ b
-    if isinstance(a, helper.Matrix):
-        return a * b
-    if isinstance(b, helper.Matrix):
-        return b * a
-    return a * b
+    a, b = _promote(a), _promote(b)
+    if a.cols != b.rows:
+        raise ValueError(f"cannot multiply matrix dimensions {(a.rows, a.cols)} and {(b.rows, b.cols)}")
+    rows = []
+    for i in range(a.rows):
+        row = []
+        for j in range(b.cols):
+            total = _scalar_constant(0)
+            for k in range(a.cols):
+                total = total + a.matrix[i][k] * b.matrix[k][j]
+            row.append(_simplify_scalar(total))
+        rows.append(row)
+    return _make_matrix(rows)
 
 
 def _matrix_divide(a, b):
-    if isinstance(b, helper.Matrix):
+    if _is_matrix(b):
         raise ValueError("cannot divide by a matrix; multiply by its inverse instead")
-    if b == 0:
+    if not _is_symbolic(b) and b == 0:
         raise ZeroDivisionError("division by zero")
-    return a / b
+    if _is_scalar(a):
+        return _scalar_div(a, b)
+    if isinstance(a, IdentityMatrix):
+        return IdentityMatrix(_scalar_div(a.scale, b))
+    if isinstance(a, helper.Matrix) and not _is_symbolic(b):
+        return a / b
+    return _make_matrix([[_scalar_div(v, b) for v in row] for row in _promote(a).matrix])
 
 
-def _matrix_power(base, exponent: float):
-    if not isinstance(base, helper.Matrix):
-        return base ** exponent
+def _matrix_power(base, exponent):
+    if not _is_matrix(base):
+        if not (_is_symbolic(base) or _is_symbolic(exponent)):
+            return base ** exponent
+        return _simplify_scalar(helper.power(_as_expression(base), _as_expression(exponent)))
+    if _is_symbolic(exponent):
+        raise ValueError("matrix powers need a whole-number exponent")
+    if isinstance(base, IdentityMatrix):
+        return IdentityMatrix(_matrix_power(base.scale, exponent))
     if not base.issquare() or exponent != int(exponent):
         raise ValueError("matrix powers need a square matrix and a whole-number exponent")
     exponent = int(exponent)
+    if isinstance(base, SymbolicMatrix) and abs(exponent) > 64:
+        raise ValueError("symbolic matrix powers are limited to exponents up to 64")
     if exponent < 0:
-        base, exponent = base.inverse(), -exponent
+        base, exponent = _inverse(base), -exponent
     result = helper.Matrix.identity(base.rows)
     for _ in range(exponent):
-        result = result @ base
+        result = _matrix_multiply(result, base)
     return result
+
+
+def _transpose(matrix):
+    return matrix if isinstance(matrix, IdentityMatrix) else matrix.astransposed()
+
+
+def _inverse(matrix):
+    if isinstance(matrix, IdentityMatrix):
+        return IdentityMatrix(_scalar_div(1, matrix.scale))
+    return matrix.inverse()
+
+
+def _need_size(name: str):
+    return ValueError(f"{name} of a bare identity matrix depends on its size; write identity(n)")
 
 
 def _matrix_function(name: str, arguments: list):
     if name == "identity":
-        if len(arguments) != 1 or isinstance(arguments[0], helper.Matrix) \
+        if not arguments:
+            return IdentityMatrix()
+        if len(arguments) != 1 or _is_matrix(arguments[0]) or _is_symbolic(arguments[0]) \
                 or arguments[0] != int(arguments[0]) or arguments[0] < 1:
             raise helper.ExpressionSyntaxError("usage: identity(n)")
         return helper.Matrix.identity(int(arguments[0]))
@@ -1467,20 +1992,41 @@ def _matrix_function(name: str, arguments: list):
         if len(arguments) != 2:
             raise helper.ExpressionSyntaxError("usage: linsolve(A, b)")
         matrix, vector = _expect_matrix(arguments[0], name), _expect_matrix(arguments[1], name)
+        if not (isinstance(matrix, helper.Matrix) and isinstance(vector, helper.Matrix)):
+            raise ValueError("linsolve works on matrices of numbers only")
         solution = matrix.solve(vector.data)
         return helper.Matrix(len(solution), 1, solution)
     if len(arguments) != 1:
         raise helper.ExpressionSyntaxError(f"usage: {name}(A)")
     matrix = _expect_matrix(arguments[0], name)
     if name == "det":
+        if isinstance(matrix, IdentityMatrix):
+            raise _need_size("the determinant")
         return matrix.determinant()
     if name == "inv":
-        return matrix.inverse()
+        return _inverse(matrix)
     if name == "transpose":
-        return matrix.astransposed()
+        return _transpose(matrix)
+    if isinstance(matrix, IdentityMatrix):
+        raise _need_size("the trace")
+    if isinstance(matrix, SymbolicMatrix):
+        return matrix.trace()
     if not matrix.issquare():
         raise ValueError("trace requires a square matrix")
     return sum(matrix.matrix[i][i] for i in range(matrix.rows))
+
+
+def _plain_math(text: str) -> str:
+    """\\lambda, \\pi ... inside a matrix expression become plain symbols."""
+    return helper.translate_input(text) if "\\" in text else text
+
+
+def _scalar_side(text: str):
+    """One side of an equation that uses matrices (det(A - λI) = 0) as an Expression."""
+    value = _MatrixParser(_plain_math(text.strip())).parse()
+    if _is_matrix(value):
+        raise helper.ExpressionSyntaxError("an equation needs numbers on both sides, not a matrix")
+    return _as_expression(value)
 
 
 def _matrix_input(source: str):
@@ -1491,25 +2037,29 @@ def _matrix_input(source: str):
         explicit = keyword.lower() in ("matrix", "mat")
         if "=" in text or not (explicit or _looks_like_matrix(text)):
             return False, None
-        value = _MatrixParser(text).parse()
-        if isinstance(value, helper.Matrix):
+        value = _MatrixParser(_plain_math(text)).parse()
+        if _is_matrix(value):
             MATRICES[name] = value
             ENVIRONMENT.pop(name, None)
             _builtin_names.discard(name)
         elif explicit:
             raise helper.ExpressionSyntaxError("matrix assignment needs a matrix value")
         else:
-            ENVIRONMENT[name] = _scalar_constant(helper._clean_number(complex(value)))
+            ENVIRONMENT[name] = (value if _is_symbolic(value)
+                                 else _scalar_constant(helper._clean_number(complex(value))))
             MATRICES.pop(name, None)
             _builtin_names.discard(name)
         return True, None
     first = source.split(None, 1)[0].lower()
     if "=" not in source and first not in _RESERVED and _looks_like_matrix(source):
-        value = _MatrixParser(source).parse()
-        if isinstance(value, helper.Matrix):
+        value = _MatrixParser(_plain_math(source)).parse()
+        if _is_matrix(value):
             MATRICES["ans"] = value
             ENVIRONMENT.pop("ans", None)
             return True, _show_matrix(value)
+        if _is_symbolic(value):
+            _remember(value)
+            return True, str(value)
         _remember(helper._clean_number(complex(value)))
         return True, _number_text(value)
     return False, None
@@ -1629,11 +2179,105 @@ def _substitute_with_env(text: str, values: dict[str, float]):
                 ENVIRONMENT[name] = value
 
 
+def _with_parameters(text: str, values: dict):
+    """Parse `text` with each parameter replaced by its value (a symbolic expression)."""
+    parsed = helper.parse_expression(text)
+    if values:
+        parsed = helper._substitute_variables(parsed, values)
+    return _substitute(parsed)
+
+
+def _float_with_parameters(text: str, values: dict) -> float:
+    value = _with_parameters(text, values)
+    if _free_names(value):
+        raise NotANumber(f"{text!r} is not a number")
+    return float(value.evaluate())
+
+
+_LOGIC_SYMBOLS = (
+    (re.compile(r"\\(?:land|wedge)(?![A-Za-z])"), " ∧ "),
+    (re.compile(r"\\(?:lor|vee)(?![A-Za-z])"), " ∨ "),
+    (re.compile(r"\\(?:neg|lnot)(?![A-Za-z])"), "¬"),
+    (re.compile(r"<="), "≤"), (re.compile(r">="), "≥"), (re.compile(r"!="), "≠"),
+)
+
+
+def _condition_text(condition: str) -> str:
+    for pattern, symbol in _LOGIC_SYMBOLS:
+        condition = pattern.sub(symbol, condition)
+    if "\\" in condition:
+        try:
+            condition = helper.translate_input(condition)
+        except helper.ExpressionSyntaxError:
+            pass
+    return re.sub(r"\s+", " ", condition).strip()
+
+
+class PiecewiseResult:
+    """A piecewise value that could not be decided yet: rows of (expression, condition)."""
+
+    def __init__(self, rows):
+        self.rows = rows        # [(Expression | Quotient, condition text or None for "otherwise")]
+
+    def __str__(self):
+        values = [str(value) for value, _ in self.rows]
+        width = max(len(v) for v in values)
+        count = len(self.rows)
+        if count == 1:
+            braces = ["{"]
+        elif count == 2:
+            braces = ["⎧", "⎩"]
+        elif count % 2:
+            braces = ["⎧"] + ["⎪"] * (count // 2 - 1) + ["⎨"] + ["⎪"] * (count // 2 - 1) + ["⎩"]
+        else:
+            braces = ["⎧"] + ["⎪"] * (count - 2) + ["⎩"]
+        lines = []
+        for brace, value, (_, condition) in zip(braces, values, self.rows):
+            when = "otherwise" if condition is None else "if " + _condition_text(condition)
+            lines.append(f"{brace} {value:<{width}}  {when}")
+        return "\n".join(lines)
+
+    __repr__ = __str__
+
+
+def _name_arguments(condition: str, values: dict) -> str:
+    """Show a kept condition in terms of the call's arguments: x < 0 for f(y) reads y < 0."""
+    def argument(match):
+        value = values.get(match.group(0))
+        if value is None:
+            return match.group(0)
+        text = str(value)
+        return text if re.fullmatch(r"[^\W\d]\w*|\d+(?:\.\d+)?", text) else f"({text})"
+    return re.sub(r"(?<![\\\w])[^\W\d]\w*", argument, condition) if values else condition
+
+
+def _piecewise_value(branches, default, values=None):
+    """Pick the branch that applies; keep undecided ones as a PiecewiseResult."""
+    values = values or {}
+    value_of = lambda text: _float_with_parameters(text, values)
+    rows = []
+    for condition, expression in branches:
+        verdict = _decide(condition, value_of)
+        if verdict is False:
+            continue
+        value = _with_parameters(expression, values)
+        if verdict is True:
+            if not rows:
+                return value
+            rows.append((value, None))      # nothing after a certain branch is reachable
+            return PiecewiseResult(rows)
+        rows.append((value, _name_arguments(condition, values)))
+    rows.append((_with_parameters(default, values), None))
+    return rows[0][0] if len(rows) == 1 else PiecewiseResult(rows)
+
+
 def _eval_piecewise_expression(source: str):
     """Evaluate a standalone piecewise expression using the current environment.
 
     Syntax: {condition: expression, condition: expression, default}
     Conditions are checked from left to right; the final item is the default.
+    When a condition depends on a variable without a value, the result is the
+    piecewise expression itself, shown with its conditions.
     """
     text = source.strip()
     if not (text.startswith("{") and text.endswith("}")):
@@ -1670,13 +2314,7 @@ def _eval_piecewise_expression(source: str):
         raise helper.ExpressionSyntaxError(
             "piecewise expression needs a final default expression"
         )
-
-    for condition, expression in branches:
-        matched = _condition_holds(condition, lambda text: _constant_float(text))
-        if matched:
-            return _substitute(helper.parse_expression(expression))
-
-    return _substitute(helper.parse_expression(default))
+    return _piecewise_value(branches, default)
 
 
 def _eval_piecewise_call(source: str):
@@ -1688,13 +2326,8 @@ def _eval_piecewise_call(source: str):
     args = _split_top_level(args_text)
     if len(args) != len(params):
         raise helper.ExpressionSyntaxError(f"{name} expects {len(params)} argument(s)")
-    values = [_constant_float(arg) for arg in args]
-    env = dict(zip(params, values))
-    for condition, expression in branches:
-        matched = _condition_holds(condition, lambda text: _constant_float_with_env(text, env))
-        if matched:
-            return _substitute_with_env(expression, env)
-    return _substitute_with_env(default, env)
+    values = {param: _substitute(helper.parse_expression(arg)) for param, arg in zip(params, args)}
+    return _piecewise_value(branches, default, values)
 
 
 _ROW_BREAK = re.compile(r"\\\\(?:\s*\[[^\]]*\])?")
@@ -1904,19 +2537,15 @@ def _quantifier_test(quantifier: str, var: str, set_text: str, condition: str) -
         saved = ENVIRONMENT.get(var)
         try:
             ENVIRONMENT[var] = _scalar_constant(elem)
-            # Try a comparison condition first (x > 0, x <= 5, etc.)
             cond_stripped = condition.strip()
-            cmp_parts = _COMPARISON_SPLIT.split(cond_stripped)
-            if len(cmp_parts) >= 3:
-                # It's a comparison — evaluate operands then compare
-                try:
-                    result = _condition_holds(cond_stripped,
-                                              lambda text: _constant_float(text))
-                    results.append(result)
-                    continue
-                except Exception:
-                    pass
-            # Fall back: try to evaluate as a numeric expression (truthy)
+            try:
+                # A comparison, or several combined with \land/\lor/\neg.
+                result = _evaluate_logical_condition(cond_stripped, _constant_float)
+                results.append(result)
+                continue
+            except helper.ExpressionSyntaxError:
+                pass
+            # Fall back: evaluate as a plain numeric expression (truthy).
             val = _constant_float(cond_stripped)
             results.append(bool(val))
         except Exception:
@@ -2073,13 +2702,35 @@ def _clean_condition(text: str) -> str:
     return text.strip().rstrip(",.;").strip()
 
 
+def _cases_rows(body: str) -> list[str]:
+    return [row for row in _ROW_BREAK.split(body) if row.strip()]
+
+
+def _cases_is_system(rows: list[str]) -> bool:
+    r"""True when \begin{cases} is being used for a system of simultaneous
+    equations (\begin{cases} x+y=3 \\ x-y=1 \end{cases}) rather than its
+    other, older use as a piecewise function (\begin{cases} a & x<0 \\ b &
+    \text{otherwise} \end{cases}). A piecewise row always has a "&"-separated
+    condition column; a system of equations never does, so the presence of
+    any "&" anywhere in the block distinguishes the two."""
+    return bool(rows) and "&" not in "".join(rows)
+
+
+def _cases_to_system(rows: list[str]) -> str:
+    r"""\begin{cases} x+y=3 \\ x-y=1 \end{cases} -> "x+y=3; x-y=1", the same
+    semicolon-joined form `solve` already accepts from a plain line."""
+    statements = [_clean_cell(row) for row in rows]
+    statements = [s.rstrip(".") for s in statements if s]
+    if not statements:
+        raise helper.ExpressionSyntaxError("empty cases environment")
+    return "; ".join(statements)
+
+
 def _cases_to_piecewise(body: str) -> str:
     r"""\begin{cases} a & x<0 \\ b & \text{otherwise} \end{cases} -> {x<0: a, b}."""
     branches: list[tuple[str, str]] = []
     default = None
-    for row in _ROW_BREAK.split(body):
-        if not row.strip():
-            continue
+    for row in _cases_rows(body):
         cells = row.split("&", 1)
         expression = _clean_cell(cells[0])
         condition = _clean_condition(cells[1]) if len(cells) > 1 else ""
@@ -2121,7 +2772,11 @@ def _normalize_environments(text: str) -> str:
     def convert(match):
         name, star, body = match.groups()
         if name in _CASES_ENVIRONMENTS:
-            return _cases_to_piecewise(_normalize_environments(body))
+            normalized_body = _normalize_environments(body)
+            rows = _cases_rows(normalized_body)
+            if _cases_is_system(rows):
+                return _cases_to_system(rows)
+            return _cases_to_piecewise(normalized_body)
         if name in _PASSTHROUGH_ENVIRONMENTS:  # no rows or columns, just a wrapper
             return _clean_cell(_normalize_environments(body))
         if name in _LAYOUT_ENVIRONMENTS:
@@ -2160,7 +2815,19 @@ def _open_environments(text: str) -> list[str]:
     return stack
 
 
+_GREEK_ASSIGNMENT = re.compile(r"\\([A-Za-z]+)\s*=\s*([^=].*)", re.DOTALL)
+
+
 def _parse_single(source: str):
+    # `\lambda = 4` sets the Greek letter the way `let \lambda = 4` does, and shows it.
+    greek = _GREEK_ASSIGNMENT.fullmatch(source)
+    if greek and greek.group(1) in helper._GREEK:
+        symbol = helper._GREEK[greek.group(1)]
+        _parse_single(f"let {symbol} = {greek.group(2).strip()}")
+        shown = (_show_matrix(MATRICES[symbol]) if symbol in MATRICES
+                 else _text_of_value(ENVIRONMENT[symbol]))
+        return f"{symbol} =\n{shown}" if symbol in MATRICES else f"{symbol} = {shown}"
+
     # Set-theory expressions (membership, subsets, unions, quantifiers).
     # These are tried before the symbolic algebra parser so that \in, \cup, etc.
     # do not cause "Unsupported LaTeX command" errors.
@@ -2175,7 +2842,7 @@ def _parse_single(source: str):
 
     # Handle list assignments and list-valued expressions before the matrix
     # parser, whose bracket syntax is reserved for matrices.
-    if source.startswith("let ") and r"\begin{" in source:
+    if source.startswith("let ") and (r"\begin{" in source or re.match(r"let\s+[^=]+=\s*\[\s*\[", source)):
         source = _latex_matrix_to_internal(source)
         handled, matrix_result = _matrix_input(source)
         if handled:
@@ -2193,6 +2860,9 @@ def _parse_single(source: str):
         return matrix_result
 
     func_match = _FUNC_DEF_PATTERN.fullmatch(source)
+    if func_match and not source.startswith("let ") \
+            and func_match.group(1).lower() in (helper._FUNCTION_NAMES | set(_MATRIX_FUNCS)):
+        func_match = None   # `sin(x) = 0` is an equation, not a new function called sin
     if func_match and func_match.group(3).strip().startswith("{"):
         if _parse_piecewise_definition(func_match):
             return None
@@ -2204,9 +2874,12 @@ def _parse_single(source: str):
         if not body_text:
             raise helper.ExpressionSyntaxError("function body cannot be empty")
         saved_params = {param: ENVIRONMENT.pop(param, None) for param in params}
+        newly_shadowed = set(params) - _shadowed
+        _shadowed.update(newly_shadowed)
         try:
             body_expr = _substitute(helper.parse_expression(body_text))
         finally:
+            _shadowed.difference_update(newly_shadowed)
             for param, previous in saved_params.items():
                 if previous is not None:
                     ENVIRONMENT[param] = previous
@@ -2263,8 +2936,11 @@ def _parse_single(source: str):
         left_text, right_text = source.split("=", 1)
         if not left_text.strip() or not right_text.strip():
             raise helper.ExpressionSyntaxError("both sides of an equation are required")
-        left = _substitute(helper.parse_expression(left_text.strip()))
-        right = _substitute(helper.parse_expression(right_text.strip()))
+        if _looks_like_matrix(left_text) or _looks_like_matrix(right_text):
+            left, right = (_scalar_side(text) for text in (left_text, right_text))
+        else:
+            left = _substitute(helper.parse_expression(left_text.strip()))
+            right = _substitute(helper.parse_expression(right_text.strip()))
         return (left - right).solve()
 
     if "=" in source:
@@ -2273,7 +2949,27 @@ def _parse_single(source: str):
     return _substitute(helper.parse_expression(source))
 
 
+def _complex_text(value: complex) -> str:
+    """1+2j -> "1 + 2i" (the algebra command writes the imaginary unit as i)."""
+    real, imaginary = value.real, value.imag
+    def number(x):
+        return str(int(x)) if float(x).is_integer() else str(x)
+    if imaginary == 0:
+        return number(real)
+    magnitude = abs(imaginary)
+    imaginary_text = "i" if magnitude == 1 else f"{number(magnitude)}i"
+    if real == 0:
+        return ("-" if imaginary < 0 else "") + imaginary_text
+    return f"{number(real)} {'-' if imaginary < 0 else '+'} {imaginary_text}"
+
+
+def _text_of_value(value) -> str:
+    return _complex_text(value) if isinstance(value, complex) else str(value)
+
+
 def _format_result(result) -> str:
+    if isinstance(result, complex):
+        return _complex_text(result)
     if isinstance(result, bool):
         return "True" if result else "False"
     if isinstance(result, list):
@@ -2291,5 +2987,5 @@ def _format_result(result) -> str:
     lines = []
     for name, value in result.items():
         values = value if isinstance(value, list) else [value]
-        lines.append(f"{name} = " + " or ".join(str(v) for v in values))
+        lines.append(f"{name} = " + " or ".join(_text_of_value(v) for v in values))
     return "\n".join(lines)

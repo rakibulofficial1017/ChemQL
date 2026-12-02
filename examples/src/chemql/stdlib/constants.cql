@@ -1,0 +1,25 @@
+// constants — Physical and chemical constants in SI units unless noted. (ChemQL standard library)
+
+public let AVOGADRO = 6.02214076e+23
+public let GAS_CONSTANT = 8.314462618
+public let GAS_CONSTANT_ATM = 0.08205736608096
+public let BOLTZMANN = 1.380649e-23
+public let PLANCK = 6.62607015e-34
+public let SPEED_OF_LIGHT = 299792458
+public let ELEMENTARY_CHARGE = 1.602176634e-19
+public let FARADAY = 96485.33212
+public let ELECTRON_MASS = 9.1093837015e-31
+public let PROTON_MASS = 1.67262192369e-27
+public let NEUTRON_MASS = 1.67492749804e-27
+public let ATOMIC_MASS_UNIT = 1.6605390666e-27
+public let STANDARD_GRAVITY = 9.80665
+public let STANDARD_PRESSURE_PA = 101325
+public let STANDARD_TEMPERATURE_K = 273.15
+public let ROOM_TEMPERATURE_K = 298.15
+public let ABSOLUTE_ZERO_C = -273.15
+public let STEFAN_BOLTZMANN = 5.670374419e-08
+public let VACUUM_PERMITTIVITY = 8.8541878128e-12
+public let RYDBERG = 10973731.56816
+public let BOHR_RADIUS = 5.29177210903e-11
+public let WATER_SPECIFIC_HEAT = 4.184
+public let WATER_KW = 1e-14

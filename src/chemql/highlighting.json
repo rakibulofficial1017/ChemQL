@@ -1036,5 +1036,9 @@
   ".rs": {
     "run-command": "cargo run",
     "rules": []
+  },
+  ".cqlbook": {
+    "run-command": "chemql notebook $absoluteName --run --no-save",
+    "rules": []
   }
 }

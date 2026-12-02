@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: chemql-python
-Version: 1.8.1
+Version: 1.9.0
 Summary: A chemistry-focused query language and REPL
 Author-email: Mohammad Rakibul Islam <rakibulofficial1017@gmail.com>
 Requires-Python: >=3.12
@@ -8,6 +8,7 @@ Description-Content-Type: text/markdown
 License-File: LICENSE
 Requires-Dist: prompt_toolkit>=3.0
 Requires-Dist: rich>=13.7
+Requires-Dist: textual>=0.80
 Requires-Dist: pandas>=2.0
 Requires-Dist: openpyxl>=3.1
 Requires-Dist: xlrd>=2.0
@@ -23,8 +24,8 @@ ChemQL is a small language for querying, computing with, and simulating chemistr
 
 - **Distribution name:** `chemql-python`
 - **Import / CLI name:** `chemql`
-- **Language version:** `1.8.1` (per `chemql.__version__`)
-- **Editor version:** `codecql 0.1.2`
+- **Language version:** `1.9.0` (per `chemql.__version__`)
+- **Editor version:** `codecql 2.0.0`
 - **GUI Editor version:** `CodecQLX 1.1.1`
 - **Author:** Mohammad Rakibul Islam
 - **Minimum Python:** **3.12+** (verified with `vermin`)
@@ -642,6 +643,21 @@ Shell blocks are disabled in `--sandbox` mode.
 
 ## CodecQL — the terminal editor
 
+> **CodecQL 2.0** is built on [Textual](https://textual.textualize.io/) and follows VS Code: tabs with a dirty dot,
+> a file explorer (`Ctrl+B`), Quick Open (`Ctrl+P`), the Command Palette (`F1` / `Ctrl+Shift+P`), find and replace
+> with regex / case / whole-word toggles (`Ctrl+F`, `Ctrl+H`), multi-cursor (`Ctrl+D`, `Ctrl+Shift+L`,
+> `Ctrl+Alt+Up/Down`, Alt+click), move / copy / delete line (`Alt+Up/Down`, `Shift+Alt+Up/Down`, `Ctrl+Shift+K`),
+> `Ctrl+/` comments, `Ctrl+K` chords (`Ctrl+K Ctrl+C` comment, `Ctrl+K Ctrl+S` shortcut list), auto-closing brackets,
+> bracket matching, vertical and horizontal scroll bars with an overview ruler (errors, find matches, selection; drag the slider), a Problems / Output / Terminal panel, `F5` to run, and Dark+ / Light+ themes, and a **hex viewer**: binary files (detected by content or extension) open read-only as
+> `Offset | hex bytes | decoded text` with a data inspector in the status bar (u8/i8/u16/u32 at the cursor),
+> byte selection and copy as hex or text, find by text or `0x DE AD BE EF`, `Ctrl+G` to a hex/decimal offset, 8/16/32
+> bytes per row (fewer on narrow windows), and *Reopen Editor as Text / in Hex Viewer* from the palette. The hex
+> viewer never writes to the file. Internal errors are logged to `~/.codecql/error.log` instead of closing the editor.
+> Terminals cannot send every VS Code chord (`Ctrl+Shift+K`, `Ctrl+Tab`, `Ctrl+Enter` need the kitty keyboard
+> protocol), so most commands also have a terminal-safe alias (`Alt+K`, `Ctrl+PageDown`, `Alt+Enter`), and
+> everything is reachable from the palette. Without Textual installed, or with `codecql --classic file`,
+> the basic editor described below is used.
+
 ### Starting CodecQL
 
 ```bash
@@ -732,6 +748,121 @@ chemql gui script.cql           # open a file
 | `F5` | Run |
 | `Ctrl+F` | Find |
 | `Ctrl+H` | Replace |
+
+---
+
+## CQLBook — notebooks
+
+`.cqlbook` files are Jupyter-style notebooks for ChemQL (new in 1.9.0): code and Markdown cells, a persistent kernel,
+live output and saved results. The file is plain JSON, so it diffs and merges well and can be edited by hand.
+
+```bash
+cqlbook lab.cqlbook                        # open (or create) a notebook in the terminal
+chemql notebook lab.cqlbook                # same thing
+cqlbook lab.cqlbook --run                  # run every cell without the interface, save the outputs in place
+cqlbook lab.cqlbook --run -o done.cqlbook  # ... or into another file
+cqlbook lab.cqlbook --run --no-save        # ... or just print each cell's output and leave the file alone
+cqlbook lab.cqlbook --export lab.cql       # code cells -> .cql script (Markdown cells become // comments)
+cqlbook lab.cqlbook --clear                # strip saved outputs
+```
+
+`--run` and `--no-save` exit with status 1 if a cell fails, which makes them usable in CI. Notebook runs are
+headless: `input()` and shell programs that ask for typing get end-of-file instead of waiting.
+
+### Editing
+
+Cells are edited in place and run on one ChemQL session, so variables, functions, loaded packages and `source`
+selections carry over from cell to cell. The interface has two modes, as in Jupyter: **edit mode** (typing in a cell)
+and **command mode** (`Esc`; the cell is selected and single keys act on it).
+
+| Key | Action |
+|---|---|
+| `Shift+Enter` / `Ctrl+Enter` / `Alt+Enter` | Run and advance / run / run and insert below (`Ctrl+R` also runs) |
+| `Esc`, `Enter` | Command mode, edit mode |
+| `J` `K` or arrows | Select the next / previous cell |
+| `A` `B` | Insert a cell above / below |
+| `DD`, `Z` | Delete the cell, undo the delete |
+| `C` `X` `V`, `Shift+V` | Copy, cut, paste below, paste above |
+| `M` `Y` | Turn the cell into Markdown / code |
+| `Shift+M` | Merge with the next cell |
+| `O` `L` | Hide or show the output, clear the output |
+| `II` or `Ctrl+C` or `F4` | **Interrupt** the running cell |
+| `00` | Restart the kernel (forgets everything defined so far) |
+| `F5` / `F6` | Run all cells / restart and run all (stops at the first failing cell) |
+| `Ctrl+S`, `Ctrl+E` | Save, export the code cells as a `.cql` script |
+| `F1` | List all shortcuts |
+| `Ctrl+Q` | Quit (asks again if there are unsaved changes) |
+
+Markdown cells render when run (double-click or `Enter` to edit again). Outputs are saved with the notebook,
+colours included, and execution counts (`In [3]:`) are kept.
+
+### Syntax highlighting
+
+Code cells are coloured by the same lexer and colour scheme as the REPL: commands, strings, numbers, comments,
+`let` variables and your own functions, `{{ interpolation }}`, math blocks, and the `[[[ python ]]]` and shell
+blocks. Because the lexer reads the live session, a name you just defined with `let` is coloured as a variable in the
+next cell.
+
+### Live output, interrupt and input
+
+* **Live output.** A cell's output appears as it is produced, so a long search, a loop that prints, or a shell
+  command that streams its output can be watched while it runs. The prompt shows `In [*]:` / `Out[*]:` until the cell
+  finishes.
+* **Interrupt.** `II` (command mode), `Ctrl+C`, `F4` or the **Stop** button stops the running cell and keeps the session.
+  In ChemQL and `[[[ python ]]]` code this raises `KeyboardInterrupt` in the cell. In a shell block it sends Ctrl-C to
+  the shell command; if the command ignores that, interrupting a second time kills the shell (it is restarted on
+  the next shell block). Code stuck inside a long native call, such as one huge pandas operation, stops when that call
+  returns. `Ctrl+C` in an editor still copies the selection when nothing is running.
+* **Input.** While a cell is busy, a `stdin ▸` line appears above the footer (after about half a second, so quick
+  cells never show it). What you type there answers Python's `input()`, `sys.stdin.readline()` and prompts from shell
+  programs such as `read -p "Name: " name`. `Enter` sends the line, which is echoed in the output; `Esc` returns to the
+  notebook. On Windows, `input()` and `sys.stdin` work; interactive typing into a PowerShell block is not forwarded.
+
+### File format
+
+```json
+{
+  "format": "cqlbook",
+  "version": 1,
+  "metadata": {"language": "chemql", "chemql_version": "1.9.0"},
+  "cells": [
+    {"type": "markdown", "source": "# Title"},
+    {"type": "code", "source": "search elements symbol = \"Fe\"", "execution_count": 1, "output": "Fe (Iron)", "error": false}
+  ]
+}
+```
+
+`source` may also be a list of lines. A notebook written by a newer, incompatible format version is refused with a
+clear message rather than half-read. Saves are atomic (a temporary file is renamed over the old one), so a crash
+cannot leave a half-written notebook.
+
+### In CodecQL
+
+`.cqlbook` files are recognised by the terminal editor as **ChemQL Notebook**:
+
+* **Run** (`F5` / `Ctrl+R`) runs every cell in the Output panel without touching the file
+  (`chemql notebook FILE --run --no-save`). Change this with a `run-command` for `.cqlbook` in your
+  `highlighting.json`.
+* **Open as Notebook** (`Ctrl+K Ctrl+N`, or *Run > Open as Notebook* in the palette) saves the file, hands the terminal
+  to the notebook interface and, when you quit it, reloads the notebook in the editor if it changed.
+
+### Python API
+
+```python
+from chemql.cqlbook import Notebook, Cell, Kernel, run_notebook
+
+notebook = Notebook.load("lab.cqlbook")
+run_notebook(notebook).close()           # headless; fills in outputs
+notebook.save("done.cqlbook")
+
+kernel = Kernel()                        # a session of your own
+result = kernel.run('search elements symbol = "Fe" return name')
+print(result.output, result.error, result.seconds)
+# from another thread while a cell runs: kernel.current_output(), kernel.send_input("text"), kernel.interrupt()
+```
+
+`chemql.cqlbook` needs nothing beyond ChemQL itself; only the interface (`cqlbook_tui`) needs Textual.
+ChemQL keeps its session in module globals, so there is one kernel per process.
 
 ---
 

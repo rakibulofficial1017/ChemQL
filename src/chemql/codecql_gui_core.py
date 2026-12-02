@@ -41,6 +41,8 @@ TOKEN_TAGS = (
     "comment", "string", "number", "formula", "operator", "delimiter",
     "command", "keyword", "constant", "source", "condition", "property",
     "builtin", "type",
+    # maths inside `algebra` commands and $...$ (see chemql.algebra.syntax)
+    "math_command", "math_symbol", "math_env", "math_function", "math_constant", "math_keyword", "math_unknown", "math_dollar",
 )
 
 _COMMANDS = (
@@ -81,6 +83,17 @@ _TOKEN_RE = re.compile(
     r"|(?P<operator><->|->|<=|>=|!=|=|<|>|\+|@|\\)"
     r"|(?P<word>\b[A-Za-z_][A-Za-z0-9_!]*\b)"
 )
+
+
+def _math_tokens(line: str):
+    """Tokens for an `algebra` command line, or None when the line is not one."""
+    from .algebra import syntax
+    spans = syntax.line_spans(line)
+    if spans is None:
+        return None
+    tags = {"command": "command", "number": "number", "operator": "operator",
+            "delimiter": "delimiter"}
+    return [Token(start, end, tags.get(kind, kind)) for start, end, kind in spans]
 
 
 @dataclass(frozen=True)
@@ -228,6 +241,9 @@ class Tokenizer:
         return self._word_to_tag.get(word.lower())
 
     def tokenize_line(self, line: str) -> list[Token]:
+        math = _math_tokens(line)
+        if math is not None:
+            return math
         tokens: list[Token] = []
         for match in _TOKEN_RE.finditer(line):
             kind = match.lastgroup
@@ -572,6 +588,9 @@ DARK_THEME = {
     "source": "#4ec9b0", "condition": "#dcdcaa", "property": "#9cdcfe",
     "builtin": "#dcdcaa", "type": "#4ec9b0", "error": "#f14c4c",
     "warning": "#cca700", "ghost": "#6b6b6b", "bookmark": "#e5c07b",
+    "math_command": "#4fc1ff", "math_symbol": "#c586c0", "math_env": "#dcdcaa",
+    "math_function": "#dcdcaa", "math_constant": "#f48771", "math_keyword": "#569cd6",
+    "math_unknown": "#f14c4c", "math_dollar": "#808080",
 }
 LIGHT_THEME = {
     "background": "#ffffff", "foreground": "#1e1e1e", "gutter": "#6e7781",
@@ -582,6 +601,9 @@ LIGHT_THEME = {
     "source": "#267f99", "condition": "#795e26", "property": "#001080",
     "builtin": "#795e26", "type": "#267f99", "error": "#e51400",
     "warning": "#bf8803", "ghost": "#8a8a8a", "bookmark": "#c2820a",
+    "math_command": "#007acc", "math_symbol": "#af00db", "math_env": "#795e26",
+    "math_function": "#795e26", "math_constant": "#c72e0f", "math_keyword": "#0000ff",
+    "math_unknown": "#e51400", "math_dollar": "#808080",
 }
 
 _DEFAULT_SETTINGS = {

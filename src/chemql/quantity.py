@@ -44,6 +44,13 @@ _CHARGE = _dim(current=1, time=1)
 _VOLTAGE = _dim(length=2, mass=1, time=-3, current=-1)
 _RESISTANCE = _dim(length=2, mass=1, time=-3, current=-2)
 _CONCENTRATION = _dim(length=-3, amount=1)
+_LUMINOSITY = _dim(luminosity=1)
+_ILLUMINANCE = _dim(luminosity=1, length=-2)
+_CAPACITANCE = _dim(length=-2, mass=-1, time=4, current=2)
+_CONDUCTANCE = _dim(length=-2, mass=-1, time=3, current=2)
+_INDUCTANCE = _dim(length=2, mass=1, time=-2, current=-2)
+_MAGNETIC_FLUX = _dim(length=2, mass=1, time=-2, current=-1)
+_MAGNETIC_FLUX_DENSITY = _dim(mass=1, time=-2, current=-1)
 
 # symbol -> (factor to SI base units, dimensions, offset)
 # Absolute value in kelvin for offset units is (value + offset) * factor.
@@ -80,6 +87,16 @@ _UNITS = {
     "Hz": (1.0, _FREQUENCY, 0.0), "C": (1.0, _CHARGE, 0.0), "V": (1.0, _VOLTAGE, 0.0),
     "ohm": (1.0, _RESISTANCE, 0.0), "Ω": (1.0, _RESISTANCE, 0.0),
     "M": (1000.0, _CONCENTRATION, 0.0),
+    # more electrical/magnetic SI derived units
+    "F": (1.0, _CAPACITANCE, 0.0), "S": (1.0, _CONDUCTANCE, 0.0), "H": (1.0, _INDUCTANCE, 0.0),
+    "Wb": (1.0, _MAGNETIC_FLUX, 0.0), "T": (1.0, _MAGNETIC_FLUX_DENSITY, 0.0),
+    # luminous intensity, flux and illuminance (the dimension vector had a
+    # luminosity slot that no unit ever used)
+    "cd": (1.0, _LUMINOSITY, 0.0), "lm": (1.0, _LUMINOSITY, 0.0), "lx": (1.0, _ILLUMINANCE, 0.0),
+    # plane angle (dimensionless, like radians already are in SI)
+    "rad": (1.0, _NONE, 0.0), "deg": (math.pi / 180.0, _NONE, 0.0), "°": (math.pi / 180.0, _NONE, 0.0),
+    # dimensionless concentration ratios
+    "ppm": (1e-6, _NONE, 0.0), "ppb": (1e-9, _NONE, 0.0),
 }
 
 _PREFIXES = {
@@ -87,10 +104,31 @@ _PREFIXES = {
     "m": 1e-3, "c": 1e-2, "d": 1e-1, "h": 1e2, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15,
 }
 _PREFIXABLE = {"m", "g", "s", "mol", "L", "l", "Pa", "J", "W", "N", "V", "A", "Hz", "C", "M", "eV", "cal",
-               "bar", "ohm", "Ω", "Wh", "K", "Da", "amu", "torr", "angstrom"}
+               "bar", "ohm", "Ω", "Wh", "K", "Da", "amu", "torr", "angstrom",
+               "F", "S", "H", "T", "rad"}
 _SUPERSCRIPTS = {"⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8",
                  "⁹": "9", "⁻": "-"}
 _ATOM = re.compile(r"[A-Za-zµμΩÅ°][A-Za-zµμΩÅ°0-9]*")
+
+
+@lru_cache(maxsize=1)
+def all_known_unit_symbols():
+    """Every bare unit symbol, plus every valid prefix+base combination
+    (e.g. "mmol", "kPa", "µL"), for "did you mean" suggestions."""
+    symbols = set(_UNITS)
+    for prefix in _PREFIXES:
+        for base in _PREFIXABLE:
+            symbols.add(prefix + base)
+    return sorted(symbols)
+
+
+def _suggest_unit(symbol):
+    """A short "did you mean ...?" clause for an unrecognized unit, or ""."""
+    import difflib
+    matches = difflib.get_close_matches(symbol, all_known_unit_symbols(), n=3, cutoff=0.6)
+    if not matches:
+        return ""
+    return " Did you mean %s?" % " or ".join("`%s`" % m for m in matches)
 
 
 @lru_cache(maxsize=4096)
@@ -120,7 +158,10 @@ def unit_dimension_name(dims):
     names = {_LENGTH: "length", _MASS: "mass", _TIME: "time", _CURRENT: "current", _TEMPERATURE: "temperature",
              _AMOUNT: "amount", _VOLUME: "volume", _PRESSURE: "pressure", _ENERGY: "energy", _POWER: "power",
              _FORCE: "force", _FREQUENCY: "frequency", _CHARGE: "charge", _VOLTAGE: "voltage",
-             _RESISTANCE: "resistance", _CONCENTRATION: "concentration", _NONE: "dimensionless"}
+             _RESISTANCE: "resistance", _CONCENTRATION: "concentration", _NONE: "dimensionless",
+             _LUMINOSITY: "luminous intensity/flux", _ILLUMINANCE: "illuminance",
+             _CAPACITANCE: "capacitance", _CONDUCTANCE: "conductance", _INDUCTANCE: "inductance",
+             _MAGNETIC_FLUX: "magnetic flux", _MAGNETIC_FLUX_DENSITY: "magnetic flux density"}
     if dims in names:
         return names[dims]
     parts = []
@@ -154,7 +195,7 @@ class Unit:
         for symbol, exponent in self.parts:
             entry = _lookup_atom(symbol)
             if entry is None:
-                raise UnitError("Unknown unit `%s`." % symbol)
+                raise UnitError("Unknown unit `%s`.%s" % (symbol, _suggest_unit(symbol)))
             atom_factor, atom_dims, atom_offset = entry
             factor *= atom_factor ** exponent
             for i, d in enumerate(atom_dims):
@@ -181,7 +222,7 @@ class Unit:
         if result is None or result[1] != len(text):
             for word in _ATOM.findall(text):
                 if _lookup_atom(word) is None and not re.fullmatch(r"([A-Za-zµμΩÅ°]+)(\d+)", word):
-                    raise UnitError("Unknown unit `%s`." % word)
+                    raise UnitError("Unknown unit `%s`.%s" % (word, _suggest_unit(word)))
             raise UnitError("Cannot read unit `%s`." % text)
         return cls(result[0])
 
@@ -314,6 +355,42 @@ def _scan_exponent(text, position):
     return 1, position
 
 
+# Named derived units that a product or quotient of units collapses into, so that
+# 3 W * 4 s is 12 J (not 12 W*s) and 2 V * 3 A is 6 W.  Hz, M and the angle units
+# are left out on purpose: 0.5 1/s is a rate constant, not a frequency, and mol/L is
+# usually left as written.
+_DERIVED_UNITS = (
+    ("J", _ENERGY), ("W", _POWER), ("N", _FORCE), ("Pa", _PRESSURE), ("C", _CHARGE),
+    ("V", _VOLTAGE), ("Ω", _RESISTANCE), ("F", _CAPACITANCE), ("S", _CONDUCTANCE),
+    ("H", _INDUCTANCE), ("Wb", _MAGNETIC_FLUX), ("T", _MAGNETIC_FLUX_DENSITY), ("A", _CURRENT),
+)
+_DERIVED_BY_DIMENSION = {dims: symbol for symbol, dims in _DERIVED_UNITS}
+# Engineering prefixes only: 5 N*cm stays as written rather than becoming 5 cJ.
+_AUTO_PREFIXES = tuple((prefix, _PREFIXES[prefix]) for prefix in
+                       ("y", "z", "a", "f", "p", "n", "µ", "m", "k", "M", "G", "T", "P"))
+
+
+def _simplify_unit(value, unit):
+    """Rewrite a compound unit as one named derived unit when the scale allows it.
+
+    kg*m^2/s^2 -> J, W*s -> J, kW*s -> kJ, V*A -> W, J/s -> W, N/m^2 -> Pa.
+    The value only changes when the scale factor is a clean power of ten that a prefix
+    cannot express; anything else (W*h, bar*L, N*cm ...) is left exactly as it was.
+    """
+    if len(unit.parts) == 1 and unit.parts[0][1] == 1:
+        return value, unit
+    symbol = _DERIVED_BY_DIMENSION.get(unit.dims)
+    if symbol is None or unit.offset:
+        return value, unit
+    if math.isclose(unit.factor, 1.0, rel_tol=1e-9):
+        return value, Unit(((symbol, 1),))
+    if symbol in _PREFIXABLE:
+        for prefix, scale in _AUTO_PREFIXES:
+            if math.isclose(unit.factor, scale, rel_tol=1e-9):
+                return value, Unit(((prefix + symbol, 1),))
+    return value, unit
+
+
 @lru_cache(maxsize=2048)
 def _parse_unit_cached(text):
     return Unit.parse(text)
@@ -406,6 +483,7 @@ class Quantity:
         unit = Unit(parts)
         if unit.dimensionless:
             return value * unit.factor
+        value, unit = _simplify_unit(value, unit)
         return Quantity(value, unit)
 
     def __mul__(self, other):

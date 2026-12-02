@@ -3,3 +3,4 @@ chemql = chemql:main
 chemql-charts = chemql.data_analysis.visualization.main:main
 codecql = chemql.codecql:main
 codecqlx = chemql.codecqlx:main
+cqlbook = chemql.cqlbook:main

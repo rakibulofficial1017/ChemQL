@@ -1,0 +1,25 @@
+{
+  "format": "cqlbook",
+  "version": 1,
+  "metadata": {
+    "language": "chemql"
+  },
+  "cells": [
+    {
+      "type": "markdown",
+      "source": "# Intro to ChemQL notebooks\n\nRun a cell with **Shift+Enter**. Variables and functions persist between cells; `00` (command mode) restarts the kernel."
+    },
+    {
+      "type": "code",
+      "source": "search elements symbol = \"Fe\" return name symbol number"
+    },
+    {
+      "type": "code",
+      "source": "balance H2 + O2 -> H2O"
+    },
+    {
+      "type": "code",
+      "source": "let water = {{ findmol \"Water\" }}\nwater.smiles"
+    }
+  ]
+}

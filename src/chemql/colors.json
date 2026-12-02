@@ -55,6 +55,38 @@
     "delimiter": {
       "ansi256": 245,
       "description": "Brackets, separators, and punctuation"
+    },
+    "math_command": {
+      "ansi256": 87,
+      "description": "LaTeX structure and functions in algebra commands (\\frac, \\sqrt, \\sin ...)"
+    },
+    "math_symbol": {
+      "ansi256": 177,
+      "description": "Greek letters, relations, set and logic symbols in algebra commands"
+    },
+    "math_env": {
+      "ansi256": 221,
+      "description": "\\begin{...} / \\end{...} environments"
+    },
+    "math_function": {
+      "ansi256": 222,
+      "description": "Plain function names such as sin( or det("
+    },
+    "math_constant": {
+      "ansi256": 209,
+      "description": "pi, e, i (imaginary unit), I (identity matrix)"
+    },
+    "math_keyword": {
+      "ansi256": 75,
+      "description": "algebra words: let, diff, solve, from, to ..."
+    },
+    "math_unknown": {
+      "ansi256": 196,
+      "description": "A \\command the algebra parser does not know"
+    },
+    "math_dollar": {
+      "ansi256": 244,
+      "description": "The $ around inline maths"
     }
   },
   "ui": {
