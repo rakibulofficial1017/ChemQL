@@ -41,6 +41,10 @@ More LaTeX (see `help latex`): \\sin^2 x, \\sin^{-1}(x), \\sinh, \\sech, \\arcsi
 \\leq \\geq \\neq, \\cdots, 30^\\circ, 50\\%, \\vec{v}, \\bar{x}, \\mathbb{R}, \\boxed{...}.
 Environments: matrix/pmatrix/bmatrix/vmatrix/array, cases (piecewise), align/gather (systems).
 Absolute values support solving, differentiation, evaluation, and supported integrals.
+Limits use direct substitution when the target value agrees with nearby samples;
+otherwise they sample each requested side at the configured precision:
+\\lim_{x\\to a} f(x), \\lim_{x\\to a^+} f(x), and \\lim_{x\\to\\infty} f(x).
+Targets ±∞ use ±10^precision; sampled magnitudes at least 10^precision print as infinity.
 Finite sums/products require integer constant bounds; their summands may contain variables.
 Anything that can be a number can also be a variable: x^x, 2^x, e^(a*x), sin(x), ln(x + 1),
 x!, (x + 1)^(1/2) stay symbolic and fold into numbers once the variables have values. They
@@ -51,12 +55,12 @@ Division by a sum gives a rational function: (x^2-1)/(x-1) -> x + 1,
 1/(x+1) + 1/(x-1) -> 2x/(x^2 - 1). Common factors are cancelled.
 
 pi (also π) and e are predefined constants; `let e = ...` or `unset e` frees the name.
-i is the imaginary unit: sqrt(-4) = 2i, i^2 = -1, 1/(1 + i), e^(i*pi) = -1, Re(z), Im(z),
-conj(z), abs(z). `let i = ...` (or using i as a function parameter) gives the name back to you.
+i is the imaginary unit: sqrt(-4) = 2i, i^2 = -1, 1/(1 + i), and Euler's identity
+e^(i*pi) = e^(iπ) = -1; Re(z), Im(z), conj(z), abs(z). `let i = ...` (or using i as a function parameter) gives the name back to you.
 `\\lambda = 4` and `let \\lambda = 4` set a Greek-letter variable; \\lambda I is λ times I.
 
 Powers may be integers, decimals or fractions: x^0.2, x^(1/3), 2x^-0.5.
-Postfix ! is factorial; postfix % means percentage (50% = 0.5).
+Postfix ! is factorial (real decimals use n! = Γ(n + 1)); postfix % means percentage (50% = 0.5).
 Piecewise functions: f(x) = {x < 0: -x, x >= 0: x, 0}. A cases environment whose conditions
 mention a variable without a value is shown as a piecewise expression
 (\\begin{cases} 1 & x > 0 \\land x < 10 \\\\ -1 & \\text{otherwise} \\end{cases}).
@@ -543,9 +547,168 @@ _LATEX_DERIVATIVE = re.compile(
 _LATEX_INTEGRAL = re.compile(
     r"\\int\b\s*(.+?)\s*(?:\\[,;:!]|\\ )*\s*d\s*([^\W\d_])\s*", re.DOTALL
 )
+_LIMIT_COMMAND = re.compile(
+    r"__limit__\s+([^\W\d]\w*)\s+(both|left|right)\s+(.+?)\s*:\s*(.+)", re.DOTALL
+)
+
+
+def _latex_limit(source: str) -> str | None:
+    prefix = re.match(r"\\lim(?![A-Za-z])(?:\s*\\limits)?\s*_\s*", source)
+    if prefix is None:
+        return None
+    if prefix.end() >= len(source) or source[prefix.end()] != "{":
+        raise helper.ExpressionSyntaxError(
+            r"write limits as \lim_{x\to a} f(x)"
+        )
+
+    condition, body_start = helper._latex_group(source, prefix.end())
+    arrow = re.search(r"\\to\b|->|→", condition)
+    if arrow is None:
+        raise helper.ExpressionSyntaxError("a limit subscript needs x\\to a")
+    variable = helper.translate_input(condition[:arrow.start()]).strip()
+    if not _NAME_PATTERN.fullmatch(variable):
+        raise helper.ExpressionSyntaxError("a limit variable must be a single name")
+
+    target = condition[arrow.end():].strip()
+    direction = "both"
+    side = re.search(r"\s*\^\s*(?:\{\s*([+-])\s*\}|([+-]))\s*$", target)
+    if side:
+        direction = "right" if (side.group(1) or side.group(2)) == "+" else "left"
+        target = target[:side.start()].strip()
+
+    infinity = re.fullmatch(r"([+-]?)\s*(?:\\infty|∞|infinity|inf)", target, re.IGNORECASE)
+    if infinity:
+        sign = "-" if infinity.group(1) == "-" else "+"
+        target = sign + "infinity"
+    if not target:
+        raise helper.ExpressionSyntaxError("a limit target is required")
+
+    body = source[body_start:].strip()
+    if not body:
+        raise helper.ExpressionSyntaxError("a limit expression is required")
+    return f"__limit__ {variable} {direction} {target}: {body}"
+
+
+def _format_limit_value(value) -> str:
+    if isinstance(value, complex):
+        if value.imag:
+            return _complex_text(value)
+        value = value.real
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e15:
+        return str(int(value))
+    return str(value)
+
+
+def _evaluate_limit(variable: str, direction: str, target_text: str, body: str) -> str:
+    precision = helper.get_precision()
+    magnitude = 10.0 ** min(precision, 308)
+    infinity_cutoff = math.nextafter(magnitude, -math.inf)
+    epsilon = 10.0 ** -min(precision, 323)
+    infinity = re.fullmatch(r"([+-])infinity", target_text, re.IGNORECASE)
+
+    had_value = variable in ENVIRONMENT
+    previous_value = ENVIRONMENT.pop(variable, None)
+    try:
+        expression = _substitute(helper.parse_expression(body))
+        free = _free_names(expression) - {variable}
+        if free:
+            raise helper.ExpressionSyntaxError(
+                "a limit expression has unsupplied variable(s): " + ", ".join(sorted(free))
+            )
+    finally:
+        if had_value:
+            ENVIRONMENT[variable] = previous_value
+
+    def evaluate_at(sample: float, side: str):
+        try:
+            value = expression.evaluate({variable: sample})
+        except OverflowError:
+            return math.inf
+        except (ValueError, ZeroDivisionError, ArithmeticError) as exc:
+            raise helper.ExpressionSyntaxError(
+                f"the {side} limit is not defined at its sample point"
+            ) from exc
+
+        if isinstance(value, complex):
+            if math.isnan(value.real) or math.isnan(value.imag):
+                raise helper.ExpressionSyntaxError(f"the {side} limit is undefined")
+            if not math.isfinite(value.real) or not math.isfinite(value.imag) or abs(value) >= infinity_cutoff:
+                return -math.inf if value.real < 0 else math.inf
+            return value
+        if not isinstance(value, (int, float)):
+            raise helper.ExpressionSyntaxError("limits require a numeric expression")
+        if math.isnan(value):
+            raise helper.ExpressionSyntaxError(f"the {side} limit is undefined")
+        if not math.isfinite(value) or abs(value) >= infinity_cutoff:
+            return math.copysign(math.inf, value)
+        return value
+
+    if infinity:
+        sample = magnitude if infinity.group(1) == "+" else -magnitude
+        result = evaluate_at(sample, "infinite-target")
+        return "infinity" if result == math.inf else "-infinity" if result == -math.inf else _format_limit_value(result)
+
+    try:
+        target = _constant_float(target_text)
+    except (NotANumber, ValueError, ArithmeticError) as exc:
+        raise helper.ExpressionSyntaxError("a limit target must be a numeric value") from exc
+
+    def offset(sign: int) -> float:
+        sample = target + sign * epsilon
+        if sample == target:
+            sample = math.nextafter(target, math.inf if sign > 0 else -math.inf)
+        return sample
+
+    try:
+        point_value = evaluate_at(target, "target")
+    except helper.ExpressionSyntaxError:
+        point_value = None
+
+    def agrees_with_point(value) -> bool:
+        if point_value is None:
+            return False
+        if isinstance(point_value, complex):
+            point_finite = math.isfinite(point_value.real) and math.isfinite(point_value.imag)
+        else:
+            point_finite = math.isfinite(point_value)
+        if not point_finite:
+            return False
+        if isinstance(value, complex):
+            value_finite = math.isfinite(value.real) and math.isfinite(value.imag)
+        else:
+            value_finite = math.isfinite(value)
+        if not value_finite:
+            return False
+        scale = max(1.0, abs(point_value), abs(value))
+        tolerance = max(epsilon * 8, math.ulp(scale) * 8)
+        return abs(point_value - value) <= tolerance
+
+    if direction == "left":
+        result = evaluate_at(offset(-1), "left-hand")
+        if agrees_with_point(result):
+            return _format_limit_value(point_value)
+        return "infinity" if result == math.inf else "-infinity" if result == -math.inf else _format_limit_value(result)
+    if direction == "right":
+        result = evaluate_at(offset(1), "right-hand")
+        if agrees_with_point(result):
+            return _format_limit_value(point_value)
+        return "infinity" if result == math.inf else "-infinity" if result == -math.inf else _format_limit_value(result)
+
+    left = evaluate_at(offset(-1), "left-hand")
+    right = evaluate_at(offset(1), "right-hand")
+    if agrees_with_point(left) and agrees_with_point(right):
+        return _format_limit_value(point_value)
+    if left == right:
+        return "infinity" if left == math.inf else "-infinity" if left == -math.inf else _format_limit_value(left)
+    left_text = "infinity" if left == math.inf else "-infinity" if left == -math.inf else _format_limit_value(left)
+    right_text = "infinity" if right == math.inf else "-infinity" if right == -math.inf else _format_limit_value(right)
+    return f"left limit: {left_text}; right limit: {right_text}"
 
 
 def _latex_calculus(source: str) -> str:
+    limit = _latex_limit(source)
+    if limit is not None:
+        return limit
     source = re.sub(r"\\(?:mathrm|operatorname|text)\s*\{\s*d\s*\}", "d", source)
     derivative = _LATEX_DERIVATIVE.fullmatch(source)
     if derivative:
@@ -2892,6 +3055,11 @@ def _parse_single(source: str):
 
     source = _latex_matrix_to_internal(source)
     source = helper.translate_input(_latex_calculus(source)).strip()
+
+    limit = _LIMIT_COMMAND.fullmatch(source)
+    if limit:
+        variable, direction, target, body = limit.groups()
+        return _evaluate_limit(variable, direction, target.strip(), body.strip())
 
     word = source.lower()
     if word == "plot":

@@ -1877,6 +1877,9 @@ def _latex_script(text: str, position: int, out: list) -> int:
     if text[position] == "{":
         inner, position = _latex_group(text, position)
         body = latex_to_text(inner)
+    elif kind == "^" and text[position] == "(":
+        argument = _latex_paren_argument(text, position)
+        body, position = latex_to_text(argument[0]), argument[1]
     elif text[position] == "\\":
         parts: list = []
         position = _latex_command(text, position, parts)
@@ -2025,6 +2028,8 @@ def translate_input(code: str) -> str:
     code = re.sub(r"∛\s*(\d+(?:\.\d+)?|[^\W\d]\w*)", r"cbrt(\1)", code)
     if _LATEX_MARKERS.search(code):
         code = latex_to_text(code)
+    code = re.sub(r"(?<!\w)iπ(?!\w)", "i*π", code)
+    code = re.sub(r"(?<!\w)πi(?!\w)", "π*i", code)
     return code
 
 
@@ -3001,16 +3006,29 @@ def split_complex(value):
 
 
 def factorial_of(value):
-    """n! for a whole number, or an unevaluated factorial(x) for anything symbolic."""
+    """Evaluate integer factorials exactly and extend real values with Gamma."""
     constant = _constant_value(value)
     if constant is None:
         return function_atom("factorial", [value])
-    if not constant.is_integer:
-        raise ExpressionSyntaxError("factorial requires a non-negative whole number")
-    n = int(constant.numerator)
-    if n < 0 or n > 10000:
-        raise ExpressionSyntaxError("factorial supports integers from 0 to 10000")
-    return Expression([Term(Constant(str(math.factorial(n))))])
+    if constant.is_integer:
+        n = int(constant.numerator)
+        if n < 0 or n > 10000:
+            raise ExpressionSyntaxError("factorial supports integers from 0 to 10000")
+        return Expression([Term(Constant(str(math.factorial(n))))])
+
+    try:
+        result = math.gamma(float(constant) + 1)
+    except ValueError as exc:
+        raise ExpressionSyntaxError("factorial is undefined at this value") from exc
+    except OverflowError as exc:
+        raise ExpressionSyntaxError("decimal factorial exceeds the numeric range") from exc
+    if not math.isfinite(result):
+        raise ExpressionSyntaxError("decimal factorial exceeds the numeric range")
+    if result == 0:
+        raise ExpressionSyntaxError("decimal factorial underflows the numeric range")
+
+    result_text = format(Decimal(format(result, ".15g")), "f")
+    return Expression([Term(Constant(result_text))])
 
 
 
@@ -3693,7 +3711,16 @@ def _exact_root(value: Constant, degree: int):
 
 
 def _exact_rational_power(base: Constant, exponent: Constant):
-    root = _exact_root(base, int(exponent.denominator))
+    degree_text = exponent.denominator
+    max_degree = 4 * max(len(base.int), len(base.denominator))
+    max_degree_text = str(max_degree)
+    # A d-digit integer is less than 2**(4*d), so larger degrees cannot have a nontrivial root.
+    if (len(degree_text) > len(max_degree_text)
+            or len(degree_text) == len(max_degree_text) and degree_text >= max_degree_text):
+        return None
+
+    degree = int(degree_text)
+    root = _exact_root(base, degree)
     if root is None:
         return None
     power = Constant(("-" if exponent.sign == "negative" else "") + exponent.int)

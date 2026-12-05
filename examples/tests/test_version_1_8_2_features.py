@@ -1,4 +1,4 @@
-"""Regression tests for the four 1.9.0 features: version bump, the unit
+"""Regression tests for the four 1.9.1 features: version bump, the unit
 system improvements, \\begin{cases} used to solve simultaneous equations,
 and compound \\land/\\lor/\\neg conditions in \\forall/\\exists and in
 piecewise functions."""
@@ -22,7 +22,7 @@ def _fresh_algebra_state():
 # --- version -----------------------------------------------------------
 
 def test_version_is_1_8_2():
-    assert chemql.__version__ == "1.9.0"
+    assert chemql.__version__ == "1.9.1"
 
 
 # --- unit system ---------------------------------------------------------

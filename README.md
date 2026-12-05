@@ -6,7 +6,7 @@ ChemQL is a small language for querying, computing with, and simulating chemistr
 
 - **Distribution name:** `chemql-python`
 - **Import / CLI name:** `chemql`
-- **Language version:** `1.9.0` (per `chemql.__version__`)
+- **Language version:** `1.9.1` (per `chemql.__version__`)
 - **Editor version:** `codecql 2.0.0`
 - **GUI Editor version:** `CodecQLX 1.1.1`
 - **Author:** Mohammad Rakibul Islam
@@ -735,7 +735,7 @@ chemql gui script.cql           # open a file
 
 ## CQLBook — notebooks
 
-`.cqlbook` files are Jupyter-style notebooks for ChemQL (new in 1.9.0): code and Markdown cells, a persistent kernel,
+`.cqlbook` files are Jupyter-style notebooks for ChemQL (new in 1.9.1): code and Markdown cells, a persistent kernel,
 live output and saved results. The file is plain JSON, so it diffs and merges well and can be edited by hand.
 
 ```bash
@@ -806,7 +806,7 @@ next cell.
 {
   "format": "cqlbook",
   "version": 1,
-  "metadata": {"language": "chemql", "chemql_version": "1.9.0"},
+  "metadata": {"language": "chemql", "chemql_version": "1.9.1"},
   "cells": [
     {"type": "markdown", "source": "# Title"},
     {"type": "code", "source": "search elements symbol = \"Fe\"", "execution_count": 1, "output": "Fe (Iron)", "error": false}

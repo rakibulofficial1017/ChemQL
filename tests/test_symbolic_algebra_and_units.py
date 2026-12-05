@@ -1,6 +1,10 @@
 """Symbolic atoms (x^x, sin(x)), the imaginary unit, symbolic matrices, the generic
 identity, symbolic piecewise values, Greek assignments, derived-unit simplification,
 macros in expressions and the algebra syntax classifier."""
+import cmath
+import math
+import warnings
+
 import pytest
 
 import chemql
@@ -49,6 +53,11 @@ def test_variable_exponents():
     assert alg("x^x") == "27"
 
 
+@pytest.mark.parametrize("expression", ["e^pi", "e^π"])
+def test_e_to_the_power_of_pi(expression):
+    assert float(alg(expression)) == pytest.approx(math.exp(math.pi))
+
+
 def test_functions_of_variables_fold_when_assigned():
     assert alg("sin(x)") == "sin(x)"
     alg("let a = sin(y)")
@@ -62,6 +71,31 @@ def test_derivatives_and_integrals_of_atoms():
     assert alg("integrate x: e^(3x)") == "(1/3)e^(3x) + C"
 
 
+def test_latex_limits_use_configured_precision_and_both_sides():
+    precision = algebra_engine.helper.get_precision()
+    try:
+        alg("set precision 15")
+        assert alg(r"\lim_{x\to 0} x") == "0"
+        assert alg(r"\lim_{x\to 4} \frac{1}{x}") == "0.25"
+        assert alg(r"\lim_{x\to 0} x^2") == "0"
+        assert alg(r"\lim_{x\to 0} \frac{|x|}{x}") == "left limit: -1; right limit: 1"
+        assert alg(r"\lim_{x\to 0^+} \frac{1}{x}") == "infinity"
+        assert alg(r"\lim_{x\to 0^-} \frac{1}{x}") == "-infinity"
+        assert alg(r"\lim_{x\to \infty} x") == "infinity"
+        assert alg(r"\lim_{x\to -\infty} x") == "-infinity"
+        assert alg(r"\lim_{x\to \infty} \frac{1}{x}") == "1e-15"
+    finally:
+        alg(f"set precision {precision}")
+
+
+def test_decimal_factorial_uses_gamma_extension():
+    assert alg("0.5!") == "0.886226925452758"
+    assert alg("1.5!") == "1.32934038817914"
+    assert alg("(-0.5)!") == "1.77245385090552"
+    assert alg("factorial(0.5)") == "0.886226925452758"
+    assert alg("5!") == "120"
+
+
 def test_equation_with_atoms_is_solved_numerically():
     assert alg("solve 2^x = 8") == "x = 3"
 
@@ -73,6 +107,8 @@ def test_imaginary_unit():
     assert alg("i^2") == "-1"
     assert alg("i^3") == "-i"
     assert alg("e^{i\\pi}") == "-1"
+    assert alg("e^(iπ)") == "-1"
+    assert alg("e^(πi)") == "-1"
     assert alg("abs(3+4i)") == "5"
     assert alg("conj(3+4i)") == "3 - 4i"
     assert alg("solve x^2 + 1 = 0") == "x = i or -i"
@@ -210,6 +246,14 @@ def test_inline_math_is_a_number_when_it_can_be():
     assert chemql.process_inline("$$\\int_0^1 x^2 dx$$") == pytest.approx(1 / 3)
 
 
+def test_inline_math_euler_identity_and_latex_exponents():
+    assert chemql.process_inline(r"$e ^ \pi$") == pytest.approx(math.exp(math.pi))
+    unbracketed = chemql.process_inline(r"$e ^ i\pi$")
+    numeric = complex(str(unbracketed).replace("i", "j").replace(" ", ""))
+    assert numeric == pytest.approx(math.pi * cmath.exp(1j))
+    assert chemql.process_inline(r"$e ^ (i\pi)$") == -1
+
+
 def test_inline_math_stays_symbolic_and_shares_algebra_variables():
     assert str(chemql.process_inline("$x^2 + 1$")) == "x^2 + 1"
     chemql.process_inline("algebra let a = 5")
@@ -220,6 +264,15 @@ def test_inline_math_inside_expressions_and_not_inside_strings():
     assert chemql.process_inline("$\\frac{1}{2}$ + $\\frac{1}{4}$") == 0.75
     assert chemql.process_inline('"a $ b $ c"') == "a $ b $ c"
     assert chemql.process_inline('"sum: ${1+1}"') == "sum: 2"
+
+
+def test_inline_math_in_string_interpolation():
+    source = r'"${$\pi$} is approximately ${$\frac{355}{113}$}"'
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", SyntaxWarning)
+        result = chemql.process_inline(source)
+    assert result == "3.141592653589793 is approximately 3.1415929203539825"
+    assert not caught
 
 
 def test_inline_math_errors_are_chemql_errors():

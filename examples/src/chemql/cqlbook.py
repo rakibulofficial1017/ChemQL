@@ -13,7 +13,7 @@ File format (UTF-8 JSON)::
     {
       "format": "cqlbook",
       "version": 1,
-      "metadata": {"language": "chemql", "chemql_version": "1.9.0"},
+      "metadata": {"language": "chemql", "chemql_version": "1.9.1"},
       "cells": [
         {"type": "markdown", "source": "# Title"},
         {"type": "code", "source": "search elements symbol = \\"Fe\\"",

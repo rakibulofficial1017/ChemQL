@@ -105,7 +105,7 @@ __all__ = [
     "__version__"
 ]
 
-__version__ = "1.9.0"
+__version__ = "1.9.1"
 
 # Persistent preprocessor/function state for the current ChemQL session.
 DEFINITIONS = {}
@@ -6246,6 +6246,7 @@ def _interpolate_literal(quote, body):
             if depth:
                 raise SyntaxError("Missing `}` in ${...} inside a string")
             expression, spec = _split_interpolation_spec(body[i + 2:j - 1])
+            expression = _rewrite_inline_math(expression.strip())
             if literal:
                 pieces.append(_escaped_literal(quote, "".join(literal)))
                 literal = []
@@ -7402,13 +7403,14 @@ def process_inline(text):
 
     # A standalone quoted string is a Python literal, not a ChemQL command.
     # Check only complete literals so quotes inside queries remain untouched.
-    try:
-        literal_value = ast.literal_eval(stripped)
-    except (SyntaxError, ValueError, TypeError):
-        literal_value = None
-    else:
-        if isinstance(literal_value, str) and "${" not in stripped:
-            return literal_value
+    if "${" not in stripped:
+        try:
+            literal_value = ast.literal_eval(stripped)
+        except (SyntaxError, ValueError, TypeError):
+            pass
+        else:
+            if isinstance(literal_value, str):
+                return literal_value
 
     # `algebra ...` / `sym ...` hand the rest of the line to the symbolic engine untouched,
     # so LaTeX such as \\frac{x}{y} is not mistaken for ChemQL calls.
