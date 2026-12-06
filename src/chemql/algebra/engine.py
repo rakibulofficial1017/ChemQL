@@ -38,6 +38,7 @@ Examples: \\frac{x}{y}, \\sqrt[3]{x}, \\sin{x}, \\ln{x}, \\log_{2}{8},
 \\sum_{i=1}^{5}{i^2}, \\prod_{k=1}^{4}{k}, |x-1|, \\left|x-1\\right|, x², and √2.
 More LaTeX (see `help latex`): \\sin^2 x, \\sin^{-1}(x), \\sinh, \\sech, \\arcsinh, \\lg, \\lb,
 \\binom{n}{k}, {a \\over b}, \\lfloor x \\rfloor, \\lceil x \\rceil, \\max, \\min, \\bmod,
+\\mod{a}{b} and \\operatorname{mod}(a,b),
 \\leq \\geq \\neq, \\cdots, 30^\\circ, 50\\%, \\vec{v}, \\bar{x}, \\mathbb{R}, \\boxed{...}.
 Environments: matrix/pmatrix/bmatrix/vmatrix/array, cases (piecewise), align/gather (systems).
 Absolute values support solving, differentiation, evaluation, and supported integrals.

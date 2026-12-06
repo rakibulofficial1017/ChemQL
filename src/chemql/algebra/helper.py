@@ -1609,7 +1609,7 @@ _LATEX_SYMBOLS = {
     "lbrace": "{", "rbrace": "}", "{": "{", "}": "}", "lbrack": "[", "rbrack": "]",
     "lparen": "(", "rparen": ")", "langle": "(", "rangle": ")",
     "lfloor": "floor(", "rfloor": ")", "lceil": "ceil(", "rceil": ")",
-    "%": "%", "bmod": " % ", "mod": " % ", "\\": " ",
+    "%": "%", "bmod": " % ", "\\": " ",
 }
 # Commands that only affect typesetting and take no argument.
 _LATEX_IGNORED = {
@@ -1778,7 +1778,20 @@ def _latex_command(text: str, position: int, out: list) -> int:
     match = _COMMAND.match(text, position)
     name, position = match.group(1), match.end()
 
-    if name in _LATEX_SIZING:
+    if name == "mod":
+        position = _skip_spaces(text, position)
+        paren = _latex_paren_argument(text, position)
+        if paren:
+            arguments = _split_latex_arguments(paren[0])
+            position = paren[1]
+        else:
+            first, position = _latex_argument(text, position)
+            second, position = _latex_argument(text, position)
+            arguments = [latex_to_text(first), latex_to_text(second)]
+        if len(arguments) != 2 or any(not argument.strip() for argument in arguments):
+            raise ExpressionSyntaxError(r"\mod expects two arguments")
+        out.append(f"mod({arguments[0]}, {arguments[1]})")
+    elif name in _LATEX_SIZING:
         if position < len(text) and text[position] == ".":
             position += 1
     elif name in ("lvert", "rvert", "vert"):
@@ -1856,6 +1869,27 @@ def _latex_command(text: str, position: int, out: list) -> int:
     else:
         raise ExpressionSyntaxError(f"Unsupported LaTeX command \\{name}")
     return position
+
+
+def _split_latex_arguments(text: str) -> list[str]:
+    arguments, start = [], 0
+    depth = 0
+    position = 0
+    while position < len(text):
+        if text[position] == "\\":
+            position = _COMMAND.match(text, position).end()
+            continue
+        character = text[position]
+        if character in "({[":
+            depth += 1
+        elif character in ")}]":
+            depth -= 1
+        elif character == "," and depth == 0:
+            arguments.append(latex_to_text(text[start:position]).strip())
+            start = position + 1
+        position += 1
+    arguments.append(latex_to_text(text[start:]).strip())
+    return arguments
 
 
 def _latex_script(text: str, position: int, out: list) -> int:
@@ -2176,7 +2210,7 @@ _EXACT_RESULT_FUNCTIONS = {"floor", "ceil", "round", "trunc", "sign"}
 _VARIADIC_FUNCTIONS = {"min": min, "max": max}
 
 _FUNCTION_NAMES = {
-    "sqrt", "cbrt", "root", "abs",
+    "sqrt", "cbrt", "root", "abs", "mod",
     "sum", "prod", "logbase", "binom", "factorial", "re", "im", "conj",
     *_UNARY_FUNCTIONS, *_FUNCTION_ALIASES, *_VARIADIC_FUNCTIONS,
 }
@@ -2705,6 +2739,8 @@ def _evaluate_atom(name: str, values):
         return float(_binomial_coefficient(args[0], args[1]))
     if function == "factorial":
         return math.gamma(args[0] + 1)
+    if function == "mod":
+        return args[0] % args[1]
     if function in _VARIADIC_FUNCTIONS:
         return _VARIADIC_FUNCTIONS[function](args)
     return _UNARY_FUNCTIONS[function](args[0])
@@ -2931,6 +2967,13 @@ def apply_function(name, arguments):
         if len(arguments) != 1:
             raise ExpressionSyntaxError("factorial() expects 1 argument")
         return factorial_of(arguments[0])
+    elif name_lower == "mod":
+        if len(arguments) != 2:
+            raise ExpressionSyntaxError("mod() expects 2 arguments")
+        left, right = (_constant_value(argument) for argument in arguments)
+        if left is None or right is None:
+            return function_atom("mod", arguments)
+        return left % right
     elif name_lower in _VARIADIC_FUNCTIONS:
         if len(arguments) < 2:
             raise ExpressionSyntaxError(f"{name_lower}() expects at least 2 arguments")

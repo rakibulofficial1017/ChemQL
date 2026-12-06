@@ -65,6 +65,16 @@ def test_functions_of_variables_fold_when_assigned():
     assert alg("a") == "0"
 
 
+def test_modulo_function_and_latex_forms():
+    assert alg(r"\mod{10}{3}") == "1"
+    assert alg(r"\mod(x, 3)") == "mod(x, 3)"
+    assert alg(r"\operatorname{mod}\left(10,3\right)") == "1"
+    assert isinstance(alg(r"\operatorname{mod}\left(x,1\right)=0"), str)
+    alg("let x = 10")
+    assert alg("mod(x, 3)") == "1"
+    assert alg("10 \\bmod 3") == "1"
+
+
 def test_derivatives_and_integrals_of_atoms():
     assert alg("diff x: x^x") == "ln(x)*x^x + x^x"
     assert alg("diff x: e^x") == "e^x"
