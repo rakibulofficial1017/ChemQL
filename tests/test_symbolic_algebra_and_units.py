@@ -62,6 +62,39 @@ def test_uncertainty_rejects_incompatible_units():
         UncertainValue(Quantity(1, "g"), Quantity(0.1, "m"))
 
 
+@pytest.mark.parametrize("notation", ("+/-", "±"))
+def test_parenthesized_uncertainty_accepts_a_shared_unit(notation):
+    value = chemql.evaluate_python(f"(10 {notation} 0.5) g")
+
+    assert isinstance(value, UncertainValue)
+    assert str(value) == "10 ± 0.5 g"
+
+
+def test_numpy_array_uncertainty_formats_without_scalar_format_spec():
+    np = pytest.importorskip("numpy")
+    previous = chemql.python_globals.get("v")
+    had_previous = "v" in chemql.python_globals
+    was_variable = "v" in chemql.CHEMQL_VARIABLES
+    chemql.python_globals["v"] = np.array(
+        [UncertainValue(10, 1), UncertainValue(20, 2)],
+        dtype=object,
+    )
+    chemql.CHEMQL_VARIABLES.add("v")
+    try:
+        result = chemql.evaluate_python("v + 5 +/- 0.5")
+    finally:
+        if had_previous:
+            chemql.python_globals["v"] = previous
+        else:
+            chemql.python_globals.pop("v", None)
+        if not was_variable:
+            chemql.CHEMQL_VARIABLES.discard("v")
+
+    assert isinstance(result, UncertainValue)
+    assert "15 ± 1" in str(result)
+    assert "25 ± 2" in str(result)
+
+
 # --- symbolic powers and functions -------------------------------------------------
 
 def test_variable_exponents():

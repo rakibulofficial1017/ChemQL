@@ -739,6 +739,8 @@ class UncertainValue:
 def _fmt_number(value):
     if isinstance(value, int):
         return str(value)
+    if hasattr(value, "shape") and hasattr(value, "dtype"):
+        return str(value)
     text = format(value, ".12g")
     return text
 
@@ -814,6 +816,36 @@ def rewrite_quantities(code, is_variable=None, constructor="__chemql_q"):
             out.append(code[i:close + 2])
             i = close + 2
             continue
+        if ch == "(":
+            grouped_uncertainty = re.match(
+                r"\(\s*(" + _NUMBER_TEXT + r")\s*(?:±|\+/-)\s*("
+                + _NUMBER_TEXT + r")\s*\)",
+                code[i:],
+            )
+            if grouped_uncertainty:
+                unit_start = i + grouped_uncertainty.end()
+                while unit_start < n and code[unit_start] in " \t":
+                    unit_start += 1
+                if unit_start < n and (
+                    code[unit_start].isalpha() or code[unit_start] in "°µμΩÅ"
+                ):
+                    result = _scan_unit(code, unit_start, is_variable)
+                    if result is not None and result[0]:
+                        parts, unit_end = result
+                        unit_text = re.sub(
+                            r"\s*([*/])\s*", r"\1",
+                            code[unit_start:unit_end].strip(),
+                        )
+                        value, uncertainty = grouped_uncertainty.groups()
+                        out.append(
+                            "__chemql_uncertain(%s(%s, %r), %s(%s, %r))"
+                            % (
+                                constructor, value, unit_text,
+                                constructor, uncertainty, unit_text,
+                            )
+                        )
+                        i = unit_end
+                        continue
         if ch.isdigit() or ch == ".":
             match = _NUMBER.match(code, i)
             if match and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_.")):

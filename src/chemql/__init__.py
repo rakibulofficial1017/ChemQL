@@ -31,6 +31,7 @@ import shlex
 import shutil
 import tarfile
 import tempfile
+import textwrap
 from typing import Any
 import subprocess
 import sys
@@ -105,7 +106,7 @@ __all__ = [
     "__version__"
 ]
 
-__version__ = "1.10.0"
+__version__ = "1.10.1"
 
 # Persistent preprocessor/function state for the current ChemQL session.
 DEFINITIONS = {}
@@ -905,7 +906,7 @@ _HELP_TOPICS = {
     "chemistry": ("Chemistry Functions", ["molar_mass{formula}", "count_atoms{formula, element_symbol}", "empirical_formula{formula}", "element{symbol, field?}", "molecule{name_or_formula}", "reaction{equation}", "uncertain{value, uncertainty}", "predict <coefficient><molecule> ..."]),
     "predict": ("Reaction prediction", [
         "predict <coefficient><molecule> ... searches stored reactions first.",
-        "Offline rules cover complete combustion, hydrogen-halogen synthesis, selected thermal decompositions, and selected complete neutralizations.",
+        "Offline rules cover combustion, hydrogen-halogen synthesis, selected decompositions and neutralizations, carbonate/ammonium gas evolution, zinc displacement of copper, calcium oxide hydration, and bromine addition to ethene.",
         "Stored reaction coefficients may be supplied at any common scale.",
         "Predictions are candidates, not guarantees; rule-based results include source and assumptions.",
         "Rules do not predict kinetics, limiting reagents, reaction conditions, selectivity, or yield.",
@@ -5407,6 +5408,25 @@ def format_return_table(data):
 
     widths = [max(len(str(column)), *(len(row[index]) for row in rows)) for index, column in enumerate(columns)]
 
+    terminal_width = shutil.get_terminal_size(fallback=(80, 24)).columns
+    table_width = sum(widths) + 2 * (len(columns) - 1)
+    if table_width > terminal_width:
+        lines = []
+        for row_index, row in enumerate(rows):
+            if row_index:
+                lines.append("")
+            for column, value in zip(columns, row):
+                prefix = f"{str(column).upper()}: "
+                wrapped = textwrap.wrap(
+                    value,
+                    width=max(1, terminal_width - len(prefix)),
+                    break_long_words=True,
+                    break_on_hyphens=False,
+                ) or [""]
+                lines.append(prefix + wrapped[0])
+                lines.extend(" " * len(prefix) + line for line in wrapped[1:])
+        return "\n".join(lines)
+
     header = "  ".join(
         str(column).upper().ljust(widths[index])
         for index, column in enumerate(columns)
@@ -6777,7 +6797,10 @@ def execute_query_text(text):
         return result
 
     text = interpolate_query(text)
-    text = _space_query_operators(text)
+    # Keep formula-group parentheses intact for chemistry command arguments
+    # such as Al(OH)3; ordinary queries still need parentheses tokenized apart.
+    if not re.match(r"^(?:predict|react)\b", text, re.IGNORECASE):
+        text = _space_query_operators(text)
     positions = token_positions(text)
 
     try:
@@ -9299,6 +9322,23 @@ def predict_reaction(values):
         ({"h3po4", "naoh"}, ["H3PO4", "NaOH"], ["Na3PO4", "H2O"], "neutralization",
          "Phosphoric acid and sodium hydroxide neutralization",
          "Assumes complete neutralization to the normal phosphate salt."),
+        ({"h2so4", "al(oh)3"}, ["H2SO4", "Al(OH)3"], ["Al2(SO4)3", "H2O"],
+         "neutralization", "Sulfuric acid and aluminum hydroxide neutralization",
+         "Assumes complete acid-base neutralization."),
+        ({"na2co3", "hcl"}, ["Na2CO3", "HCl"], ["NaCl", "CO2", "H2O"],
+         "gas-evolution", "Carbonate and hydrochloric acid",
+         "Assumes acidification of carbonate releases carbon dioxide."),
+        ({"nh4cl", "naoh"}, ["NH4Cl", "NaOH"], ["NaCl", "NH3", "H2O"],
+         "gas-evolution", "Ammonium chloride and sodium hydroxide",
+         "Assumes strong-base treatment releases ammonia."),
+        ({"cao", "h2o"}, ["CaO", "H2O"], ["Ca(OH)2"], "synthesis",
+         "Calcium oxide hydration", "Assumes hydration of calcium oxide."),
+        ({"zn", "cuso4"}, ["Zn", "CuSO4"], ["ZnSO4", "Cu"],
+         "single-displacement", "Zinc displacement of copper",
+         "Assumes aqueous copper sulfate; zinc displaces copper."),
+        ({"c2h4", "br2"}, ["C2H4", "Br2"], ["C2H4Br2"], "addition",
+         "Bromine addition to ethene",
+         "Assumes bromine adds across ethene's double bond."),
     ]
     for required, rule_reactants, products, reaction_type, name, assumption in rule_specs:
         if set(formulas) != required:
@@ -9325,6 +9365,16 @@ def predict_reaction(values):
             "source": [candidate.source],
             "notes": [candidate.notes],
         })
+
+    no_reaction_notes = {
+        frozenset(("cu", "hcl")):
+            "No reaction predicted under ordinary conditions: copper does not displace hydrogen from non-oxidizing hydrochloric acid.",
+        frozenset(("ag", "cuso4")):
+            "No reaction predicted under ordinary aqueous conditions: silver does not displace copper from copper sulfate.",
+    }
+    no_reaction = no_reaction_notes.get(frozenset(formulas))
+    if no_reaction:
+        return no_reaction
 
     halogens = {
         "f2": ("F2", "HF"),

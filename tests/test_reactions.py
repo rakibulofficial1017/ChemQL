@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import chemql
 import pytest
 from prompt_toolkit.document import Document
@@ -193,6 +195,12 @@ def test_predict_applies_limited_complete_combustion_rule():
     (["H2SO4", "NaOH"], "H₂SO₄ + 2 NaOH → Na₂SO₄ + 2 H₂O"),
     (["H2SO4", "KOH"], "H₂SO₄ + 2 KOH → K₂SO₄ + 2 H₂O"),
     (["H3PO4", "NaOH"], "H₃PO₄ + 3 NaOH → Na₃PO₄ + 3 H₂O"),
+    (["H2SO4", "Al(OH)3"], "3 H₂SO₄ + 2 Al(OH)₃ → Al₂(SO₄)₃ + 6 H₂O"),
+    (["Na2CO3", "HCl"], "Na₂CO₃ + 2 HCl → 2 NaCl + CO₂ + H₂O"),
+    (["NH4Cl", "NaOH"], "NH₄Cl + NaOH → NaCl + NH₃ + H₂O"),
+    (["Zn", "CuSO4"], "Zn + CuSO₄ → ZnSO₄ + Cu"),
+    (["CaO", "H2O"], "CaO + H₂O → Ca(OH)₂"),
+    (["C2H4", "Br2"], "C₂H₄ + Br₂ → C₂H₄Br₂"),
 ])
 def test_predict_applies_additional_rule_families(reactants, equation_fragment):
     result = chemql.execute(["predict", *reactants])
@@ -201,6 +209,43 @@ def test_predict_applies_additional_rule_families(reactants, equation_fragment):
     assert equation_fragment in result["equation"][0]
     assert result["source"] == ["ChemQL rule-based predictor"]
     assert "predict" in result["notes"][0]
+
+
+def test_predict_keeps_grouped_formulas_intact_in_command_text():
+    result = chemql.process_inline("predict H2SO4 + Al(OH)3")
+
+    assert isinstance(result, chemql.ReturnTable)
+    assert "Al₂(SO₄)₃" in result["equation"][0]
+
+
+@pytest.mark.parametrize(
+    ("reactants", "explanation"),
+    [
+        (["Cu", "HCl"], "copper does not displace hydrogen"),
+        (["Ag", "CuSO4"], "silver does not displace copper"),
+    ],
+)
+def test_predict_explains_common_non_displacement_reactions(reactants, explanation):
+    result = chemql.execute(["predict", *reactants])
+
+    assert isinstance(result, str)
+    assert "No reaction predicted" in result
+    assert explanation in result
+
+
+def test_predict_table_wraps_to_terminal_width(monkeypatch):
+    monkeypatch.setattr(
+        chemql.shutil,
+        "get_terminal_size",
+        lambda fallback=(80, 24): SimpleNamespace(columns=48, lines=24),
+    )
+    result = chemql.execute(["predict", "C4H10", "O2"])
+    rendered = str(result)
+
+    assert "NAME:" in rendered
+    assert "EQUATION:" in rendered
+    assert "NOTES:" in rendered
+    assert all(len(line) <= 48 for line in rendered.splitlines())
 
 
 def test_predict_reports_unsupported_and_invalid_inputs():
