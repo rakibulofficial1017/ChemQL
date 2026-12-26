@@ -19,6 +19,9 @@ Supported commands:
 More commands:
     diff x 2: expression        (second derivative; any order)
     integrate x from 0 to 3: expression     (definite integral; also \\int_0^3 f dx)
+    limit x to 0: sin(x)/x      (limits; one-sided: `from left` / `from right`)
+    series x around 0 order 5: e^x  (Taylor polynomial through degree 5)
+    apart x: (2x + 3)/(x^2 - 1)   (partial-fraction decomposition)
     solve x^2 + y = 3; x - y = 1            (simultaneous equations, `;` separated)
     factor x: x^3 - x               (factor a polynomial over the rationals)
     table x=0..5 step 1: x^2        (value table)
@@ -42,10 +45,12 @@ More LaTeX (see `help latex`): \\sin^2 x, \\sin^{-1}(x), \\sinh, \\sech, \\arcsi
 \\leq \\geq \\neq, \\cdots, 30^\\circ, 50\\%, \\vec{v}, \\bar{x}, \\mathbb{R}, \\boxed{...}.
 Environments: matrix/pmatrix/bmatrix/vmatrix/array, cases (piecewise), align/gather (systems).
 Absolute values support solving, differentiation, evaluation, and supported integrals.
-Limits use direct substitution when the target value agrees with nearby samples;
-otherwise they sample each requested side at the configured precision:
+Limits use direct substitution where possible and symbolic L'Hopital differentiation
+for supported single-quotient 0/0 forms, then sample each requested side when needed:
 \\lim_{x\\to a} f(x), \\lim_{x\\to a^+} f(x), and \\lim_{x\\to\\infty} f(x).
 Targets ±∞ use ±10^precision; sampled magnitudes at least 10^precision print as infinity.
+Taylor polynomials support orders 0-20 and symbolic expansion points:
+`series x around a order 4: sin(x)`.
 Finite sums/products require integer constant bounds; their summands may contain variables.
 Anything that can be a number can also be a variable: x^x, 2^x, e^(a*x), sin(x), ln(x + 1),
 x!, (x + 1)^(1/2) stay symbolic and fold into numbers once the variables have values. They
@@ -551,6 +556,11 @@ _LATEX_INTEGRAL = re.compile(
 _LIMIT_COMMAND = re.compile(
     r"__limit__\s+([^\W\d]\w*)\s+(both|left|right)\s+(.+?)\s*:\s*(.+)", re.DOTALL
 )
+_TEXT_LIMIT_COMMAND = re.compile(
+    r"(?:limit|lim)\s+([^\W\d]\w*)\s+(?:to|->)\s*(.+?)"
+    r"(?:\s+from\s+(left|right))?\s*:\s*(.+)",
+    re.DOTALL | re.IGNORECASE,
+)
 
 
 def _latex_limit(source: str) -> str | None:
@@ -598,6 +608,73 @@ def _format_limit_value(value) -> str:
     if isinstance(value, float) and value.is_integer() and abs(value) < 1e15:
         return str(int(value))
     return str(value)
+
+
+def _single_fraction(text: str) -> tuple[str, str] | None:
+    """Return numerator and denominator for one top-level quotient."""
+    text = text.strip()
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        wraps_all = True
+        for index, char in enumerate(text):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0 and index != len(text) - 1:
+                    wraps_all = False
+                    break
+        if not wraps_all or depth != 0:
+            break
+        text = text[1:-1].strip()
+
+    depth = 0
+    division = None
+    for index, char in enumerate(text):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif depth == 0:
+            if char == "/":
+                if division is not None:
+                    return None
+                division = index
+            elif char in "+*":
+                return None
+            elif char == "-" and index > 0 and text[index - 1] not in "eE^":
+                return None
+    if division is None:
+        return None
+    numerator, denominator = text[:division].strip(), text[division + 1:].strip()
+    if not numerator or not denominator:
+        return None
+    return numerator, denominator
+
+
+def _l_hopital_value(variable: str, target: float, body: str):
+    parts = _single_fraction(body)
+    if parts is None:
+        return False, None
+    try:
+        numerator = _substitute(helper.parse_expression(parts[0]))
+        denominator = _substitute(helper.parse_expression(parts[1]))
+        if (_free_names(numerator) | _free_names(denominator)) - {variable}:
+            return False, None
+        for _ in range(12):
+            top = numerator.evaluate({variable: target})
+            bottom = denominator.evaluate({variable: target})
+            if not isinstance(top, (int, float, complex)) or not isinstance(bottom, (int, float, complex)):
+                return False, None
+            if bottom != 0:
+                return True, top / bottom
+            if top != 0:
+                return False, None
+            numerator = numerator.differentiate(variable)
+            denominator = denominator.differentiate(variable)
+    except (ValueError, ArithmeticError, TypeError, ZeroDivisionError):
+        return False, None
+    return False, None
 
 
 def _evaluate_limit(variable: str, direction: str, target_text: str, body: str) -> str:
@@ -664,6 +741,11 @@ def _evaluate_limit(variable: str, direction: str, target_text: str, body: str) 
         point_value = evaluate_at(target, "target")
     except helper.ExpressionSyntaxError:
         point_value = None
+
+    if point_value is None:
+        found, value = _l_hopital_value(variable, target, body)
+        if found:
+            return _format_limit_value(value)
 
     def agrees_with_point(value) -> bool:
         if point_value is None:
@@ -911,6 +993,10 @@ def _factor_command(variable: str, expression) -> str:
 
 
 _FACTOR_PATTERN = re.compile(r"factor\s+(?:([^\W\d]\w*)\s*:\s*)?(.+)", re.DOTALL)
+_PARTIAL_PATTERN = re.compile(
+    r"(?:apart|partial(?:\s+fractions?)?)\s+([^\W\d]\w*)\s*:\s*(.+)",
+    re.DOTALL | re.IGNORECASE,
+)
 
 
 def _factor_input(match: re.Match):
@@ -922,6 +1008,16 @@ def _factor_input(match: re.Match):
             raise helper.ExpressionSyntaxError("usage: factor x: expression")
         variable = names[0]
     return _factor_command(variable, expression)
+
+
+def _partial_fractions_input(match: re.Match):
+    variable, text = match.groups()
+    expression = _substitute(helper.parse_expression(text.strip()))
+    if expression.variables - {variable}:
+        raise helper.ExpressionSyntaxError(
+            f"partial fractions support only the variable {variable!r}"
+        )
+    return helper.partial_fractions(expression, variable)
 
 
 _TABLE_PATTERN = re.compile(
@@ -953,6 +1049,34 @@ def _table_input(match: re.Match):
             y = "undefined"
         rows.append(f"{name} = {_number_text(x)}\t{y}")
     return "\n".join(rows)
+
+
+_SERIES_PATTERN = re.compile(
+    r"(?:series|taylor)\s+([^\W\d]\w*)\s+(?:around|at)\s+(.+?)"
+    r"\s+order\s+([+-]?\d+)\s*:\s*(.+)",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _series_input(match: re.Match):
+    variable, center_text, order_text, body = match.groups()
+    order = int(order_text)
+    if not 0 <= order <= 20:
+        raise helper.ExpressionSyntaxError("Taylor order must be between 0 and 20")
+
+    center = _substitute(helper.parse_expression(center_text.strip()))
+    if variable in _free_names(center):
+        raise helper.ExpressionSyntaxError("the expansion point cannot depend on the expansion variable")
+    derivative = _substitute(helper.parse_expression(body.strip()))
+    variable_expression = helper.parse_expression(variable)
+    displacement = variable_expression - center
+    result = helper.Expression([])
+
+    for degree in range(order + 1):
+        coefficient = helper._substitute_variables(derivative, {variable: center})
+        result += coefficient * displacement ** degree / helper.Constant(math.factorial(degree))
+        derivative = derivative.differentiate(variable)
+    return str(result)
 
 
 def _display_list(values: list) -> str:
@@ -1537,8 +1661,8 @@ _HELP = {
     "": """Commands (type `help <topic>` for details):
   expressions   x^2 + 3x, (x^2-1)/(x-1), \\frac{x}{y}, |x-1|, sqrt/trig/log
   equations     x^2 - 4 = 0           solve; also `solve a; b` for systems
-  calculus      diff, integrate (indefinite, definite), eval
-  algebra       factor, table, gcd, lcm, factorint
+  calculus      diff, integrate (indefinite, definite), limit, series, eval
+  algebra       factor, apart, table, gcd, lcm, factorint
   graphs        plot f(x)   (opens an interactive page in your browser)
   matrices      let A = \\begin{matrix}1 & 2 \\\\ 3 & 4\\end{matrix}, det(A), A*B ...
   variables     let, unset, vars, reset, ans, f(x) = ...
@@ -1567,11 +1691,15 @@ _HELP = {
   diff x 2: x^4               second derivative (any order up to 50)
   integrate x: 1/(x^2+1)      indefinite integral
   integrate x from 0 to 3: x^2    definite integral (also \\int_0^3 x^2 dx)
+  limit x to 0: sin(x)/x      limit (also \\lim_{x\\to 0} \\frac{\\sin x}{x})
+  limit x to 0 from right: 1/x
+  series x around 0 order 5: e^x   Taylor polynomial through degree 5
   eval x=2, y=3: x^y          numeric value""",
     "equations": """  x^2 - 4 = 0                 one equation
   2x + y = 5; x - y = 1       simultaneous equations (also: solve ...)
   x^2 + y^2 = 4; x = y        nonlinear systems use Newton's method""",
     "algebra": """  factor x: x^3 - x           -> x(x - 1)(x + 1)
+  apart x: (2x + 3)/(x^2 - 1) partial-fraction decomposition
   table x=0..5 step 1: x^2    values of an expression
   gcd 12, 18   lcm 4, 6   factorint 360""",
     "graphs": """  plot x^2 - 2                 graph an expression (range -10..10)
@@ -2234,7 +2362,8 @@ _FUNC_DEF_PATTERN = re.compile(r"^(?:let\s+)?([^\W\d]\w*)\s*\(([^)]*)\)\s*=\s*(.
 
 _STATEMENT_SPLIT = re.compile(r"(?<!\\);")
 _RESERVED = {"let", "set", "unset", "diff", "integrate", "eval", "table", "matrix", "mat",
-             "factor", "gcd", "lcm", "factorint", "help", "vars", "reset", "plot"}
+             "factor", "apart", "partial", "fractions", "gcd", "lcm", "factorint",
+             "help", "vars", "reset", "plot"}
 _SOLVE_PREFIX = re.compile(
     r"solve\s+(?:[^\W\d]\w*(?:\s*,\s*[^\W\d]\w*)*\s*:\s*)?(.+)", re.DOTALL | re.IGNORECASE)
 
@@ -3062,6 +3191,15 @@ def _parse_single(source: str):
         variable, direction, target, body = limit.groups()
         return _evaluate_limit(variable, direction, target.strip(), body.strip())
 
+    text_limit = _TEXT_LIMIT_COMMAND.fullmatch(source)
+    if text_limit:
+        variable, target, direction, body = text_limit.groups()
+        return _evaluate_limit(variable, direction or "both", target.strip(), body.strip())
+
+    series = _SERIES_PATTERN.fullmatch(source)
+    if series:
+        return _series_input(series)
+
     word = source.lower()
     if word == "plot":
         raise helper.ExpressionSyntaxError("usage: plot f(x)   or   plot x from -5 to 5: f(x)")
@@ -3074,6 +3212,7 @@ def _parse_single(source: str):
 
     for pattern, handler in (
         (_FACTOR_PATTERN, _factor_input),
+        (_PARTIAL_PATTERN, _partial_fractions_input),
         (_TABLE_PATTERN, _table_input),
         (_PLOT_PATTERN, _plot_input),
         (_NUMBER_COMMAND, _number_command),

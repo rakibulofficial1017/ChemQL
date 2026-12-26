@@ -80,6 +80,12 @@ def test_variable_named_sym_still_works():
 def test_sym_functions():
     assert chemql.process_inline('sym_diff{"x^4", "x", 2}') == "12x^2"
     assert chemql.process_inline('sym_integrate{"x^2", "x", 0, 3}') == "9"
+    assert chemql.process_inline('sym_limit{"sin(x)/x", "x", 0}') == "1"
+    assert chemql.process_inline('sym_limit{"1/x", "x", 0, "right"}') == "infinity"
+    assert chemql.process_inline('sym_series{"e^x", "x", 0, 3}') == "1 + x + 0.5x^2 + (1/6)x^3"
+    assert chemql.process_inline('sym_partial_fractions{"1/(x^2-1)", "x"}') == (
+        "(-0.5)/(x + 1) + (0.5)/(x - 1)"
+    )
     assert chemql.process_inline('sym_factor{"x^3 - x", "x"}') == "x(x - 1)(x + 1)"
     assert chemql.process_inline('sym_solve{"x + y = 3", "x - y = 1"}') == {"x": "2", "y": "1"}
     assert chemql.process_inline('sym_eval{"x^2 + y", {"x": 3, "y": 1}}') == "10"

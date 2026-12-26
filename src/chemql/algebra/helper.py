@@ -3508,6 +3508,81 @@ def _integrate_rational(quotient, variable):
     return Antiderivative(algebraic, logs, atans) if (logs or atans) else algebraic
 
 
+def partial_fractions(quotient, variable):
+    """Format a partial-fraction decomposition of a supported rational function."""
+    if not isinstance(quotient, Quotient):
+        return str(quotient)
+
+    numerator, denominator = quotient.numerator, quotient.denominator
+    if not _is_polynomial(numerator) or not _is_polynomial(denominator):
+        raise NotImplementedError("partial fractions require a rational function")
+    if (numerator.variables | denominator.variables) - {variable}:
+        raise NotImplementedError(
+            f"partial fractions support only the variable {variable!r}"
+        )
+
+    denominator_coefficients = _coefficient_list(denominator, variable)
+    polynomial_part, remainder = _polynomial_divmod(numerator, denominator)
+    if not remainder.terms:
+        return str(polynomial_part)
+
+    lead = denominator_coefficients[-1]
+    monic = denominator / Term(lead)
+    remainder = remainder / Term(lead)
+    linear, quadratics = _factor_denominator(
+        [coefficient / lead for coefficient in denominator_coefficients], variable
+    )
+    X = Expression([Term(Constant(1), {variable: 1})])
+    bases = []
+    for root, multiplicity in linear:
+        for power in range(1, multiplicity + 1):
+            factor = (X - root) ** Constant(power)
+            bases.append(("linear", factor, power,
+                          _polynomial_divmod(monic, factor)[0]))
+    for p, q in quadratics:
+        factor = X * X + X * p + q
+        base = _polynomial_divmod(monic, factor)[0]
+        bases.append(("quadratic_constant", factor, 0, base))
+        bases.append(("quadratic_linear", factor, 1, base * X))
+
+    names = [f"_pf{i}" for i in range(len(bases))]
+    columns = [_coefficient_list(base, variable) for *_, base in bases]
+    target = _coefficient_list(remainder, variable)
+    equations = []
+    for power in range(len(denominator_coefficients) - 1):
+        terms = [
+            Term(column[power], {name: 1})
+            for name, column in zip(names, columns)
+            if power < len(column) and not column[power].is_zero
+        ]
+        if power < len(target) and not target[power].is_zero:
+            terms.append(Term(-target[power]))
+        equations.append(Expression(terms))
+    solution = _linear_system_linear(equations)
+
+    parts = [str(polynomial_part)] if polynomial_part.terms else []
+    quadratic_numerators = []
+    for name, (kind, factor, _, _) in zip(names, bases):
+        coefficient = solution.get(name, Constant(0))
+        if coefficient.is_zero:
+            continue
+        if kind == "linear":
+            parts.append(f"({coefficient})/({factor})")
+        else:
+            term = (Expression([Term(coefficient, {variable: 1})])
+                    if kind == "quadratic_linear"
+                    else Expression([Term(coefficient)]))
+            for index, (existing_factor, existing_numerator) in enumerate(quadratic_numerators):
+                if existing_factor == factor:
+                    quadratic_numerators[index] = (factor, existing_numerator + term)
+                    break
+            else:
+                quadratic_numerators.append((factor, term))
+    for factor, partial_numerator in quadratic_numerators:
+        parts.append(f"({partial_numerator})/({factor})")
+    return " + ".join(parts) if parts else "0"
+
+
 class Antiderivative:
     def __init__(self, algebraic, logs=(), atans=()):
         self.algebraic = algebraic

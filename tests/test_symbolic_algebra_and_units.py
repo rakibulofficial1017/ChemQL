@@ -9,7 +9,7 @@ import pytest
 
 import chemql
 from chemql.algebra import engine as algebra_engine, syntax
-from chemql.quantity import Quantity
+from chemql.quantity import Quantity, UncertainValue, UnitError
 
 
 def alg(source):
@@ -41,6 +41,25 @@ def test_quotients_and_scales_that_do_not_collapse_are_untouched():
     assert str(Quantity(6, "J") / Quantity(2, "s")) == "3 W"
     assert str(Quantity(3, "W") * Quantity(4, "h")) == "12 W*h"
     assert str(Quantity(5, "mol") / Quantity(2, "L")) == "2.5 mol/L"
+
+
+def test_uncertainty_literals_propagate_through_unit_arithmetic():
+    mass = chemql.process_inline("10.42 ± 0.03 g")
+    volume = chemql.process_inline("25.0 ± 0.1 mL")
+    ascii_mass = chemql.process_inline("10.42 +/- 0.03 g")
+
+    assert isinstance(mass, UncertainValue)
+    assert isinstance(ascii_mass, UncertainValue)
+    assert str(ascii_mass) == str(mass)
+    assert str(mass) == "10.42 ± 0.03 g"
+    density = mass / volume
+    assert density.nominal.value_in("g/mL") == pytest.approx(0.4168)
+    assert density.uncertainty.value_in("g/mL") == pytest.approx(0.00205415575)
+
+
+def test_uncertainty_rejects_incompatible_units():
+    with pytest.raises(UnitError, match="compatible units"):
+        UncertainValue(Quantity(1, "g"), Quantity(0.1, "m"))
 
 
 # --- symbolic powers and functions -------------------------------------------------
@@ -88,6 +107,8 @@ def test_latex_limits_use_configured_precision_and_both_sides():
         assert alg(r"\lim_{x\to 0} x") == "0"
         assert alg(r"\lim_{x\to 4} \frac{1}{x}") == "0.25"
         assert alg(r"\lim_{x\to 0} x^2") == "0"
+        assert alg(r"\lim_{x\to 0} \frac{\sin x}{x}") == "1"
+        assert alg(r"\lim_{x\to 0} \frac{1-\cos x}{x^2}") == "0.5"
         assert alg(r"\lim_{x\to 0} \frac{|x|}{x}") == "left limit: -1; right limit: 1"
         assert alg(r"\lim_{x\to 0^+} \frac{1}{x}") == "infinity"
         assert alg(r"\lim_{x\to 0^-} \frac{1}{x}") == "-infinity"
@@ -96,6 +117,30 @@ def test_latex_limits_use_configured_precision_and_both_sides():
         assert alg(r"\lim_{x\to \infty} \frac{1}{x}") == "1e-15"
     finally:
         alg(f"set precision {precision}")
+
+
+def test_text_limits_and_taylor_series():
+    assert alg("limit x to 1: (x^2 - 1)/(x - 1)") == "2"
+    assert alg("limit x to 0 from right: 1/x") == "infinity"
+    assert alg("series x around 0 order 4: e^x") == "1 + x + 0.5x^2 + (1/6)x^3 + (1/24)x^4"
+    assert alg("taylor x at 0 order 2: sin(x)") == "x"
+
+
+def test_partial_fraction_decomposition():
+    assert alg("apart x: 1/(x^2 - 1)") == "(-0.5)/(x + 1) + (0.5)/(x - 1)"
+    assert alg("partial fractions x: (2x + 3)/(x^2 - 1)") == (
+        "(-0.5)/(x + 1) + (2.5)/(x - 1)"
+    )
+    assert alg(alg("apart x: 1/(x^2 - 1)")) == "1/(x^2 - 1)"
+    assert alg("apart x: 1/(x*(x^2 + 1))") == "(1)/(x) + (-x)/(x^2 + 1)"
+
+
+def test_taylor_series_rejects_orders_outside_supported_range():
+    for order in (-1, 21):
+        with pytest.raises(algebra_engine.helper.ExpressionSyntaxError, match="between 0 and 20"):
+            alg(f"series x around 0 order {order}: e^x")
+    with pytest.raises(algebra_engine.helper.ExpressionSyntaxError, match="cannot depend"):
+        alg("series x around x order 2: e^x")
 
 
 def test_decimal_factorial_uses_gamma_extension():
@@ -108,6 +153,11 @@ def test_decimal_factorial_uses_gamma_extension():
 
 def test_equation_with_atoms_is_solved_numerically():
     assert alg("solve 2^x = 8") == "x = 3"
+
+
+def test_algebra_semicolon_systems_survive_cli_statement_splitting(capsys):
+    chemql.process_lines(["algebra solve x + y = 3; x - y = 1"])
+    assert capsys.readouterr().out.strip() == "x = 2\ny = 1"
 
 
 # --- imaginary unit ------------------------------------------------------------------
@@ -215,6 +265,15 @@ def test_syntax_kinds():
     assert kinds["\\alpha"] == "math_symbol"
     assert kinds["\\foo"] == "math_unknown"
     assert syntax.line_spans("let x = 3") is None
+    source = "algebra limit x to 0: sin(x)"
+    command_kinds = {source[a:b]: k for a, b, k in syntax.line_spans(source)}
+    assert command_kinds["limit"] == "math_keyword"
+    source = "algebra series x around 0 order 3: x"
+    command_kinds = {source[a:b]: k for a, b, k in syntax.line_spans(source)}
+    assert command_kinds["series"] == "math_keyword"
+    source = "algebra apart x: 1/(x^2 - 1)"
+    command_kinds = {source[a:b]: k for a, b, k in syntax.line_spans(source)}
+    assert command_kinds["apart"] == "math_keyword"
     inline = syntax.inline_math_spans("let v = @m{$\\frac{3}{4}$}")
     assert inline[0][2] == "math_dollar"
 

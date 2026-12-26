@@ -12,7 +12,7 @@ BUILTIN_PROFILES = {
             "values": [
                 "search", "source", "list", "clear", "return", "exit",
                 "findel", "findmol", "findre", "set", "add", "remove",
-                "react", "balance", "conditions", "view", "help", "dump",
+                "react", "predict", "balance", "conditions", "view", "help", "dump",
                 "version", "let", "unset", "variables", "func", "define",
                 "load", "import", "signal", "fix", "cleanup", "arguments",
                 "algebra", "sym"

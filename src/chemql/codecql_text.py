@@ -186,7 +186,7 @@ SELECTION_BG = UI_STYLES.get("selection_background", "\x1b[48;5;24m")
 
 COMMANDS = {
     "search", "source", "list", "clear", "return", "exit", "findel",
-    "findmol", "findre", "set", "add", "remove", "react", "balance",
+    "findmol", "findre", "set", "add", "remove", "react", "predict", "balance",
     "conditions", "view", "help", "dump", "version", "let", "unset",
     "variables", "func", "define", "load", "import", "signal", "fix",
     "cleanup", "arguments", "kwarguments", "algebra", "sym"
@@ -226,7 +226,7 @@ TOKEN_RE = re.compile(
     r"""|(?P<number>(?<![\w.])[+-]?(?:\d+(?:\.\d*)?|\.\d+)"""
     r"""\s*(?:°\s*[cfk]|nm\^-?2|n/m\^?2|pa|kpa|mpa|hpa|bar|atm|torr|mmhg|psi|[cfk])?(?!\w))"""
     r"""|(?P<identifier>[A-Za-z_]\w*!?)"""
-    r"""|(?P<operator><->|->|!=|==|>=|<=|:=|[-+*/%=<>])"""
+    r"""|(?P<operator><->|->|!=|==|>=|<=|:=|\+/-|[-+*/%=<>])"""
     r"""|(?P<delimiter>\{\{|\}\}|\[\[\[|\]\]\]|\{|\}|\[|\]|\(|\)|,|:|\.|;|\\|\?)""",
     re.IGNORECASE,
 )

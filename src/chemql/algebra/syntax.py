@@ -36,7 +36,8 @@ COMMAND_WORDS = frozenset({
 })
 
 KEYWORDS = frozenset({
-    "let", "unset", "diff", "integrate", "eval", "solve", "factor", "table", "plot", "set",
+    "let", "unset", "diff", "integrate", "limit", "lim", "series", "taylor", "eval",
+    "solve", "factor", "apart", "partial", "fractions", "table", "plot", "set",
     "gcd", "lcm", "factorint", "vars", "reset", "help", "matrix", "mat", "from", "to", "step",
     "precision", "mode", "standard", "decimal", "default",
 })
@@ -49,7 +50,7 @@ _STRUCTURE = (
     | {"sqrt", "sum", "prod", "int", "over", "choose", "lfloor", "rfloor", "lceil", "rceil",
        "lvert", "rvert", "vert", "langle", "rangle", "lbrace", "rbrace", "lbrack", "rbrack",
        "lparen", "rparen", "operatorname", "mathbb", "det", "mod", "bmod", "top", "intercal",
-       "hline", "label", "tag", "nonumber", "notag", "displaystyle", "textstyle", "limits",
+       "lim", "hline", "label", "tag", "nonumber", "notag", "displaystyle", "textstyle", "limits",
        "nolimits", "quad", "qquad", "circ", "%"}
 )
 

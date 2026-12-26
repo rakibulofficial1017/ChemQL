@@ -1,4 +1,5 @@
 import chemql
+import pytest
 from prompt_toolkit.document import Document
 
 
@@ -30,6 +31,15 @@ def test_balance_syntax_infers_direction_from_arrow_and_honors_comments(capsys):
     assert isinstance(reaction, chemql.Reaction)
     assert reaction.reversible is True
     assert "1 O₂ + 2 H₂ ⇌ 2 H₂O" in str(reaction)
+
+
+def test_balance_command_accepts_multiple_species_on_both_sides():
+    reaction = chemql.execute_query_text("balance O2 + CH4 -> CO2 + H2O")
+
+    assert isinstance(reaction, chemql.Reaction)
+    assert [item["stoichiometric_coefficient"] for item in reaction.reactants] == [2, 1]
+    assert [item["stoichiometric_coefficient"] for item in reaction.products] == [1, 2]
+    assert "2 O₂ + CH₄ → CO₂ + 2 H₂O" in str(reaction)
 
 
 def test_balance_stoichiometry_rejects_invalid_formula():
@@ -116,6 +126,21 @@ def test_catalyst_commands_and_react_returns_local_product():
     assert product.formula == "NH3"
 
 
+@pytest.mark.parametrize(
+    "command",
+    ["react 3H2 + N2", "react N2 + 3H2", "react N2 3H2"],
+)
+def test_react_matches_known_reaction_without_explicit_conditions(command, monkeypatch):
+    monkeypatch.setitem(chemql.reaction_state, "temperature_k", None)
+    monkeypatch.setitem(chemql.reaction_state, "pressure_pa", None)
+    monkeypatch.setitem(chemql.reaction_state, "catalysts", [])
+
+    product = chemql.execute_query_text(command)
+
+    assert isinstance(product, chemql.Molecule)
+    assert product.formula == "NH3"
+
+
 def test_react_requires_recorded_catalysts():
     chemql.execute(["set", "temperature", "723K"])
     chemql.execute(["set", "pressure", "20265000pa"])
@@ -124,6 +149,79 @@ def test_react_requires_recorded_catalysts():
     result = chemql.execute(["react", "N2", "3H2"])
 
     assert result.startswith("No reaction matches")
+
+
+def test_predict_returns_source_for_known_reaction_without_running_it():
+    result = chemql.execute(["predict", "N2", "3H2"])
+
+    assert isinstance(result, chemql.ReturnTable)
+    assert result["name"] == ["Haber process"]
+    assert "N₂ + 3 H₂ ⇌ 2 NH₃" in result["equation"][0]
+    assert result["source"] == ["Industrial process reference"]
+
+
+def test_predict_matches_scaled_stored_reaction_coefficients():
+    result = chemql.execute(["predict", "2N2", "6H2"])
+
+    assert isinstance(result, chemql.ReturnTable)
+    assert result["name"] == ["Haber process"]
+
+
+def test_predict_applies_limited_complete_combustion_rule():
+    result = chemql.execute(["predict", "CH4", "O2"])
+
+    assert isinstance(result, chemql.ReturnTable)
+    assert result["name"] == ["Complete combustion (rule-based)"]
+    assert "CH₄ + 2 O₂ → CO₂ + 2 H₂O" in result["equation"][0]
+    assert result["source"] == ["ChemQL built-in rule"]
+    assert "does not predict kinetics" in result["notes"][0]
+
+
+@pytest.mark.parametrize(("reactants", "equation_fragment"), [
+    (["H2", "F2"], "H₂ + F₂ → 2 HF"),
+    (["H2", "Cl2"], "H₂ + Cl₂ → 2 HCl"),
+    (["H2", "Br2"], "H₂ + Br₂ → 2 HBr"),
+    (["H2", "I2"], "H₂ + I₂ → 2 HI"),
+    (["H2O2"], "2 H₂O₂ → 2 H₂O + O₂"),
+    (["CaCO3"], "CaCO₃ → CaO + CO₂"),
+    (["NaHCO3"], "2 NaHCO₃ → Na₂CO₃ + CO₂ + H₂O"),
+    (["KClO3"], "2 KClO₃ → 2 KCl + 3 O₂"),
+    (["HCl", "NaOH"], "HCl + NaOH → NaCl + H₂O"),
+    (["HCl", "KOH"], "HCl + KOH → KCl + H₂O"),
+    (["HNO3", "NaOH"], "HNO₃ + NaOH → NaNO₃ + H₂O"),
+    (["HNO3", "KOH"], "HNO₃ + KOH → KNO₃ + H₂O"),
+    (["H2SO4", "NaOH"], "H₂SO₄ + 2 NaOH → Na₂SO₄ + 2 H₂O"),
+    (["H2SO4", "KOH"], "H₂SO₄ + 2 KOH → K₂SO₄ + 2 H₂O"),
+    (["H3PO4", "NaOH"], "H₃PO₄ + 3 NaOH → Na₃PO₄ + 3 H₂O"),
+])
+def test_predict_applies_additional_rule_families(reactants, equation_fragment):
+    result = chemql.execute(["predict", *reactants])
+
+    assert isinstance(result, chemql.ReturnTable)
+    assert equation_fragment in result["equation"][0]
+    assert result["source"] == ["ChemQL rule-based predictor"]
+    assert "predict" in result["notes"][0]
+
+
+def test_predict_reports_unsupported_and_invalid_inputs():
+    assert chemql.execute(["predict", "NaCl", "H2O"]).startswith("No supported prediction rule")
+    assert chemql.execute(["predict", "Xx2", "O2"]).startswith("Cannot evaluate prediction rule")
+
+
+def test_reaction_and_molecule_builtins_create_usable_values():
+    reaction = chemql.process_inline('reaction{"H2 + O2 -> H2O"}')
+    water = chemql.process_inline('molecule{"H2O"}')
+
+    assert isinstance(reaction, chemql.Reaction)
+    assert reaction.reversible is False
+    assert reaction.atom_balance == {}
+    assert isinstance(water, chemql.Molecule)
+    assert water.formula == "H2O"
+
+
+def test_reaction_builtin_rejects_malformed_equation():
+    with pytest.raises(chemql.InvalidArgumentValue, match="empty species"):
+        chemql.process_inline('reaction{"H2 + -> H2O"}')
 
 
 def test_conditions_reports_unset_and_configured_values():
@@ -157,6 +255,18 @@ def test_condition_terms_are_highlighted():
     assert ("class:condition", "catalyst") in tokens
     assert ("class:condition", "catalysts") in tokens
     assert ("class:command", "conditions") in tokens
+
+
+def test_measurement_uncertainty_operator_is_highlighted():
+    get_line = chemql.ChemqlLexer().lex_document(
+        Document("let mass = 10.42 ± 0.03 g")
+    )
+    assert ("class:operator", "±") in get_line(0)
+
+    get_line = chemql.ChemqlLexer().lex_document(
+        Document("let mass = 10.42 +/- 0.03 g")
+    )
+    assert ("class:operator", "+/-") in get_line(0)
 
 
 def test_interpolation_reuses_chemql_styles_and_adds_italics():

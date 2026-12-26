@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: chemql-python
-Version: 1.9.2
+Version: 1.10.0
 Summary: A chemistry-focused query language and REPL
 Author-email: Mohammad Rakibul Islam <rakibulofficial1017@gmail.com>
 Requires-Python: >=3.12
@@ -20,11 +20,11 @@ Dynamic: license-file
 
 > A Python-embedded query language and terminal toolchain for chemistry data — with a purpose-built editor, package manager, and standard library.
 
-ChemQL is a small language for querying, computing with, and simulating chemistry data (elements, molecules, reactions), layered on a Python runtime. It ships with an interactive REPL, a terminal editor (CodecQL), a desktop editor (CodecQLX), a type system (structs, records, enums), namespaces, modules, a macro/preprocessor system, a package manager, and a standard library.
+ChemQL is a small language for querying chemistry data and doing unit-aware, symbolic, and stoichiometric calculations, layered on a Python runtime. It ships with an interactive REPL, a terminal editor (CodecQL), a desktop editor (CodecQLX), a type system (structs, records, enums), namespaces, modules, a macro/preprocessor system, a package manager, and a standard library.
 
 - **Distribution name:** `chemql-python`
 - **Import / CLI name:** `chemql`
-- **Language version:** `1.9.2` (per `chemql.__version__`)
+- **Language version:** `1.10.0` (per `chemql.__version__`)
 - **Editor version:** `codecql 2.0.0`
 - **GUI Editor version:** `CodecQLX 1.1.1`
 - **Author:** Mohammad Rakibul Islam
@@ -177,6 +177,10 @@ slope{"x^3 + 2x"}                        // 3x^2 + 2
 algebra let a = 3
 algebra diff x: x^3 + a*x          // 3x^2 + 3
 algebra integrate x from 0 to 3: x^2
+algebra limit x to 0: sin(x)/x    // 1
+algebra limit x to 0 from right: 1/x  // infinity
+algebra series x around 0 order 4: e^x
+algebra apart x: (2x + 3)/(x^2 - 1)
 algebra solve x^2 - 4 = 0
 algebra solve x + y = 3; x - y = 1
 algebra factor x: x^3 - x
@@ -202,6 +206,9 @@ The same operations are available as brace functions that work inside `fn{...}`,
 | `sym_eval` | `{expr, values?}` | `sym_eval{"(x^2-1)/(x-1)"}` → `x + 1` |
 | `sym_diff` | `{expr, var?, order?}` | `sym_diff{"x^4", "x", 2}` → `12x^2` |
 | `sym_integrate` | `{expr, var?, lower?, upper?}` | `sym_integrate{"x^2", "x", 0, 3}` → `9` |
+| `sym_limit` | `{expr, var?, target?, direction?}` | `sym_limit{"sin(x)/x", "x", 0}` → `1` |
+| `sym_series` | `{expr, var?, center?, order?}` | `sym_series{"e^x", "x", 0, 3}` → `1 + x + 0.5x^2 + (1/6)x^3` |
+| `sym_partial_fractions` | `{expr, var?}` | Decompose supported univariate rational functions |
 | `sym_solve` | `{eq, ...}` | `sym_solve{"x + y = 3", "x - y = 1"}` |
 | `sym_factor` | `{expr, var?}` | `sym_factor{"x^3 - x", "x"}` → `x(x-1)(x+1)` |
 | `sym_table` | `{expr, var, start, stop, step?}` | `sym_table{"x^2", "x", 0, 3}` |
@@ -230,6 +237,13 @@ fp::map{fn{expr -> sym_diff{expr, "x"}}, ["x^2", "x^3", "sin(x)"]}
 
 LaTeX environments (`\begin{...}`) must be written on one line. `algebra plot` is blocked by `--sandbox`.
 
+Limits support `limit x to a: expression`, `limit x to a from left: expression`, and `from right`; LaTeX `\lim` forms are also accepted. The engine uses symbolic L'Hôpital differentiation for supported single-quotient `0/0` cases and numerical sampling for other limits. Taylor series use `series x around a order n: expression` (or `taylor`), returning the polynomial through degree `n`; orders are limited to 20.
+
+`apart x: rational_expression` (also `partial fractions x: ...`) decomposes
+univariate rational functions when the denominator has supported rational
+linear factors and at most one irreducible quadratic. Unsupported factor
+patterns report an error rather than claiming a complete decomposition.
+
 ---
 
 ## Core commands
@@ -242,7 +256,11 @@ LaTeX environments (`\begin{...}`) must be written on one line. `algebra plot` i
 | `findmol <name-or-formula> [return ...]` | Molecule lookup (local → PubChem → ChemSpider → NIST) |
 | `findre <name-or-id> [return ...]` | Reaction lookup (local → Rhea → Chempirical) |
 | `balance <reactants> ->\|<-> <products>` | Balance a chemical equation |
-| `react <coefficients><molecules>` | Match a stored reaction under current conditions |
+| `react <coefficients><molecules>` | Match stored reactants; configured conditions filter matches |
+| `predict <coefficients><molecules>` | Suggest known reactions or apply a documented rule |
+| `reaction{equation}` | Create a balanced first-class `Reaction` value |
+| `molecule{name-or-formula}` | Look up a bundled `Molecule` value |
+| `quantity{value, unit?}` / `uncertain{value, uncertainty}` | Construct quantities or uncertain measurements |
 | `set temperature\|pressure\|catalysts <value>` | Set reaction conditions |
 | `add\|remove catalyst "<name>"` | Modify the catalyst list |
 | `conditions` | Show current T / P / catalysts |
@@ -302,6 +320,31 @@ search elements name like "H*"
 
 ---
 
+## Units and measurement uncertainty
+
+ChemQL quantities carry dimensions, convert between compatible units, and
+simplify common derived units. Independent standard uncertainties propagate
+through addition, subtraction, multiplication, and division.
+
+```chemql
+let power = 3 W
+let time = 4 s
+power * time                         // 12 J
+
+let mass = 10.42 ± 0.03 g       // ASCII alternative: 10.42 +/- 0.03 g
+let volume = 25.0 +/- 0.1 mL
+let density = mass / volume
+density                              // 0.4168 ± 0.00205415574872 g/mL
+density.uncertainty
+```
+
+Use `uncertain{value, uncertainty}` when constructing a measurement through a
+function call. Both `±` and ASCII `+/-` forms take two numbers and an optional
+shared unit, as shown above. Uncertainties are treated as independent standard
+uncertainties; this is not a substitute for a full measurement model.
+
+---
+
 ## Chemistry features
 
 ### Data
@@ -312,11 +355,16 @@ findel Fe
 findmol "caffeine"
 findmol "C8H10N4O2"
 findre "combustion"
-element{Fe, "melting_point"}
+element{"Fe", "melt"}
+molecule{"H2O"}.molecular_weight
+reaction{"H2 + O2 -> H2O"}.atom_balance
 molar_mass{"H2O"}                    // 18.015
 empirical_formula{"C6H12O6"}         // CH2O
-count_atoms{"H2SO4"}                 // {"H":2,"S":1,"O":4}
+count_atoms{"H2SO4", "O"}            // 4
 ```
+
+`count_atoms` counts one element at a time. For a full element-count mapping,
+run `load chem::formula` first, then use `chem::formula::parse_formula{"H2SO4"}`.
 
 ### External lookups
 
@@ -330,24 +378,56 @@ balance Fe + O2 -> Fe2O3
 balance CH4 + O2 -> CO2 + H2O
 ```
 
-### Reaction simulation
+### Reaction prediction
 
 ```chemql
-set temperature 400
-set pressure 10
-add catalyst "V2O5"
-react 2SO2 + O2 -> 2SO3
+predict N2 3H2
+predict CH4 O2
+predict H2 Cl2
+predict H2O2
+predict HCl NaOH
+```
+
+`predict` searches bundled reactions first. Stored-reaction matching is
+coefficient-scale invariant (for example, `N2 + 3H2` and `2N2 + 6H2` match).
+If there is no stored match, offline rules currently cover complete combustion
+of C/H/O fuels in O2; hydrogen plus a diatomic halogen; thermal decomposition
+of H2O2, CaCO3, NaHCO3, or KClO3; and complete neutralization for HCl, HNO3,
+or H2SO4 paired with NaOH or KOH, plus H3PO4 with NaOH. Rule results include
+their assumptions and source. These are candidate equations, not claims that
+a reaction will occur; rules do not calculate kinetics, limiting reagents,
+conditions, selectivity, or yield. Neutralization rules assume complete
+neutralization. Use `react` when you want a stored reaction to match configured
+conditions.
+
+### Stored reaction matching and conditions
+
+```chemql
+set temperature 723.15K
+set pressure 20.265MPa
+set catalysts iron
+react N2 + 3H2
 conditions
 ```
+
+Only conditions explicitly set with `set` filter `react` matches; unset
+temperature, pressure, or catalyst values do not block a stored reaction match.
+`react` looks up bundled reactions; it does not run a kinetic or thermodynamic
+simulation.
 
 ### Chemistry built-ins
 
 | Function | Purpose |
 |---|---|
 | `element{symbol, field?}` | Element data |
+| `quantity{value, unit?}` / `to{quantity, unit}` | Create and convert unit-bearing quantities |
+| `uncertain{value, uncertainty}` | Create a value with independent uncertainty |
+| `dimension{quantity}` / `unit_of{quantity}` / `magnitude{quantity, unit?}` | Inspect or extract quantity data |
 | `molar_mass{formula}` | Molar mass in g/mol |
 | `empirical_formula{formula}` | Empirical formula |
-| `count_atoms{formula}` | Atom counts as a dict |
+| `count_atoms{formula, element_symbol}` | Count of one element in a formula |
+| `molecule{name_or_formula}` | Bundled molecule record |
+| `reaction{equation}` | Balanced reaction value |
 
 ---
 
@@ -355,20 +435,39 @@ conditions
 
 ### Chart types
 
-`chart` accepts: `bar`, `line`, `scatter`, `histogram`, `pie`, `donut`, `area`, `box`, `heatmap`, `radar`, `bubble`, `waterfall`, `treemap`, `funnel`, `gantt`, `candlestick`, `sankey`, `sunburst`, `parallel`.
+The current plotting helpers include line, area, bar, pie, scatter, histogram,
+box, heat-map, and candlestick charts. Use `draw_*` for terminal output or
+`show_*` for an interactive window.
 
 ```chemql
 let temps = [20, 25, 30, 35, 40]
 let yield_vals = [0.4, 0.6, 0.75, 0.7, 0.55]
-chart{"line", temps, yield_vals}
+draw_line_chart{yield_vals, temps}
 ```
 
 ### Plot from scripts
 
 ```chemql
-load csv{"data.csv"}
-plot{x, y, title="My Chart", xlabel="Time (s)", ylabel="Signal"}
-heatmap{matrix, colormap="viridis"}
+let rows = read_csv{"data.csv"}
+let temperatures = tables::column{rows, "temperature"}
+let signals = tables::column{rows, "signal"}
+draw_line_chart{signals, temperatures}
+draw_heat_map{[[1, 2], [3, 4]], ["A", "B"], ["X", "Y"]}
+```
+
+`tables` must be loaded with `load tables` before using `tables::column`.
+Chart helpers support terminal output via `draw_*` and interactive windows via
+`show_*`; see `help{draw_line_chart}` for their signatures.
+
+### Spectra processing
+
+The `spectra` package provides FFT, smoothing, peak finding, integration,
+derivatives, baseline correction, resampling, and normalization:
+
+```chemql
+load spectra
+let peaks = spectra::find_peaks{[0, 1, 5, 1, 0], 2}
+let area = spectra::trapezoid{[0, 1, 2], [0, 2, 0]}
 ```
 
 ### Spreadsheet / GUI dashboard
@@ -381,57 +480,74 @@ run_spreadsheet_gui{}
 
 ## Type system
 
-### Structs — mutable, methods, inheritance
+### Structs — mutable fields, methods, inheritance
 
 ```chemql
 struct Animal
-    public name
-    public sound
-
-    func speak{}
-        return self.name + " says " + self.sound
-    endfunc
+    name!
+    sound!
 endstruct
+
+func Animal.speak{}
+    return this.name + " says " + this.sound
+endfunc
 
 let dog = Animal{"Rex", "Woof"}
 dog.speak{}
 dog.name = "Buddy"
 
-struct Dog extends Animal
-    public breed
-
-    func speak{}
-        return self.name + " (" + self.breed + ") barks"
-    endfunc
+struct Dog from Animal
+    breed!
 endstruct
+
+func Dog.speak{}
+    return this.name + " (" + this.breed + ") barks"
+endfunc
 
 let d = Dog{"Rex", "Woof", "Labrador"}
 d.speak{}
 ```
 
+`name!` marks a required field. Define methods separately with
+`func Type.method{...}`; use `this` for the receiver.
+
 ### Records — immutable, positional, trailing defaults
 
 ```chemql
-record Point{x, y}
+record Point
+    x
+    y
+endrecord
 let p = Point{3, 4}
 p.x                                  // 3
 
-record Config{host, port=8080}
+record Config
+    host
+    port=8080
+endrecord
 let c = Config{"localhost"}
 c.port                               // 8080
 ```
 
-### Enums — named singletons with payloads
+### Enums — named members
 
 ```chemql
-enum Color{Red, Green, Blue}
+enum Color
+    Red
+    Green
+    Blue
+endenum
 let c = Color.Red
 c == Color.Red                       // True
 
-enum Shape{Circle{radius}, Rect{w, h}}
-let s = Shape.Circle{5}
-s.radius                             // 5
+enum Status
+    PENDING
+    COMPLETE = 10
+endenum
 ```
+
+Enum members have generated values unless explicitly assigned; enums can
+inherit members from another enum. They do not carry per-instance payloads.
 
 ### Summary
 
@@ -439,7 +555,7 @@ s.radius                             // 5
 |---|---|---|---|---|
 | `struct` | yes | yes | yes | — |
 | `record` | no | — | yes | — |
-| `enum` | no | — | — | yes |
+| `enum` | no | enum-to-enum | — | — |
 
 ---
 
@@ -753,7 +869,7 @@ chemql gui script.cql           # open a file
 
 ## CQLBook — notebooks
 
-`.cqlbook` files are Jupyter-style notebooks for ChemQL (new in 1.9.2): code and Markdown cells, a persistent kernel,
+`.cqlbook` files are Jupyter-style notebooks for ChemQL (new in 1.10.0): code and Markdown cells, a persistent kernel,
 live output and saved results. The file is plain JSON, so it diffs and merges well and can be edited by hand.
 
 ```bash
@@ -824,7 +940,7 @@ next cell.
 {
   "format": "cqlbook",
   "version": 1,
-  "metadata": {"language": "chemql", "chemql_version": "1.9.2"},
+  "metadata": {"language": "chemql", "chemql_version": "1.10.0"},
   "cells": [
     {"type": "markdown", "source": "# Title"},
     {"type": "code", "source": "search elements symbol = \"Fe\"", "execution_count": 1, "output": "Fe (Iron)", "error": false}
@@ -891,6 +1007,13 @@ Load with `load <pkg>`; call as `<pkg>::name{...}`. Use `help{stdlib}` to list a
 | `decimal` | Base-10 decimal arithmetic and quantization |
 | `fractions` | Exact rational numbers and fraction arithmetic |
 | `pathlib` | Path inspection and UTF-8 text file operations |
+
+For example, statistics functions take their samples as separate arguments:
+
+```chemql
+load math::statistics
+math::statistics::mean{1, 2, 3, 4}          // 2.5
+```
 
 ### `fp` — Functional programming
 
@@ -1193,7 +1316,7 @@ async::parallel_map_indexed{fn{i, x -> str{i}+": "+str{x}}, ["a","b","c"]}
 
 ### Symbolic algebra (brace-call form)
 
-`sym_eval sym_diff sym_integrate sym_solve sym_factor sym_table sym_let sym_define sym_set sym_vars sym_reset`
+`sym_eval sym_diff sym_integrate sym_limit sym_series sym_partial_fractions sym_solve sym_factor sym_table sym_let sym_define sym_set sym_vars sym_reset`
 
 ### Help
 

@@ -49,7 +49,7 @@ from .safety import (
     SANDBOX_BLOCKED_MODULES, SEVERITIES as _SCAN_SEVERITIES, sandbox_violations, scan_archive, scan_path,
 )
 from .quantity import (
-    Quantity, Unit, UnitError, quantity as _make_quantity, parse_quantity, rewrite_quantities,
+    Quantity, Unit, UnitError, UncertainValue, quantity as _make_quantity, parse_quantity, rewrite_quantities,
     known_units, unit_dimension_name, all_known_unit_symbols, known_units as _known_unit_symbols,
 )
 from .data_analysis import Spreadsheet, Vector
@@ -105,7 +105,7 @@ __all__ = [
     "__version__"
 ]
 
-__version__ = "1.9.2"
+__version__ = "1.10.0"
 
 # Persistent preprocessor/function state for the current ChemQL session.
 DEFINITIONS = {}
@@ -681,11 +681,14 @@ BUILTIN_FUNCTIONS = {
     "read_csv": (_builtin_read_csv, 1, 4),
     "file_exists": (_builtin_file_exists, 1, 1),
     "quantity": (lambda value, unit=None: _make_quantity(value, unit), 1, 2),
+    "uncertain": (lambda value, uncertainty: UncertainValue(value, uncertainty), 2, 2),
     "to": (lambda value, unit: _builtin_to(value, unit), 2, 2),
     "magnitude": (lambda value, unit=None: _builtin_magnitude(value, unit), 1, 2),
     "unit_of": (lambda value: _builtin_unit_of(value), 1, 1),
     "dimension": (lambda value: _builtin_dimension(value), 1, 1),
     "element": (_builtin_element, 1, 2),
+    "molecule": (lambda value: _builtin_molecule(value), 1, 1),
+    "reaction": (lambda equation: _builtin_reaction(equation), 1, 1),
     "count_atoms": (_builtin_count_atoms, 2, 2),
     "molar_mass": (_builtin_molar_mass, 1, 1),
     "empirical_formula": (_builtin_empirical_formula, 1, 1),
@@ -719,6 +722,9 @@ BUILTIN_FUNCTIONS = {
     "sym_eval": (_algebra.sym_eval, 1, 2),
     "sym_diff": (_algebra.sym_diff, 1, 3),
     "sym_integrate": (_algebra.sym_integrate, 1, 4),
+    "sym_limit": (_algebra.sym_limit, 1, 4),
+    "sym_series": (_algebra.sym_series, 1, 4),
+    "sym_partial_fractions": (_algebra.sym_partial_fractions, 1, 2),
     "sym_solve": (_algebra.sym_solve, 1, None),
     "sym_factor": (_algebra.sym_factor, 1, 2),
     "sym_table": (_algebra.sym_table, 4, 5),
@@ -789,6 +795,7 @@ _BUILTIN_HELP = {
     "surface3d": ("3D Visualization", "surface3d{z_matrix, title?}", "Open an interactive 3-D surface plot. z_matrix[row][col] is the height. The surface is shaded using a colour scale; a semi-transparent wireframe overlay shows the grid.", ['surface3d{[[0,1,0],[1,2,1],[0,1,0]]}']),
     "bar3d": ("3D Visualization", "bar3d{z_matrix, title?, bar_width?}", "Open an interactive 3-D bar chart. z_matrix[row][col] is the bar height at that grid position. Bars are coloured by height.", ['bar3d{[[1,2,3],[4,5,6],[7,8,9]]}']),
     "quantity": ("Units", "quantity{value, unit?}", "Make a quantity from a number and a unit, or from text such as \"5 mol/L\". You can also write quantities directly: 5 mol, 25 °C, 1.5 atm.", ['quantity{5, "mol"}', 'quantity{"9.81 m/s^2"}']),
+    "uncertain": ("Units / Measurements", "uncertain{value, uncertainty}", "Create a value with an independent standard uncertainty. The ± and +/- literals are shorthand when both numbers share a unit.", ['let mass = 10.42 ± 0.03 g', 'let mass = 10.42 +/- 0.03 g', 'let exact = uncertain{10.42, 0.03}']),
     "to": ("Units", "to{quantity, unit}", "Convert a quantity to another unit of the same kind. Incompatible units raise an error.", ['to{1 atm, "kPa"}  # 101.325 kPa', 'to{25 °C, "K"}  # 298.15 K']),
     "magnitude": ("Units", "magnitude{quantity, unit?}", "The plain number of a quantity, optionally after converting to a unit. Use it to pass a quantity to functions that expect numbers.", ['magnitude{2 mol/L, "mmol/L"}  # 2000']),
     "unit_of": ("Units", "unit_of{quantity}", "The unit of a quantity as text.", ['unit_of{9.81 m/s^2}  # m/s^2']),
@@ -796,6 +803,9 @@ _BUILTIN_HELP = {
     "sym_eval": ("Algebra", "sym_eval{expression, values?}", "Simplify a symbolic expression, or evaluate it when a dictionary of values is given. Expressions are text and may use LaTeX.", ['sym_eval{"(x^2 - 1)/(x - 1)"}  # x + 1', 'sym_eval{"x^2 + y", {"x": 3, "y": 1}}  # 10']),
     "sym_diff": ("Algebra", "sym_diff{expression, variable?, order?}", "Symbolic derivative with respect to a variable (default x).", ['sym_diff{"x^3 + 2x", "x"}  # 3x^2 + 2', 'sym_diff{"x^4", "x", 2}  # 12x^2']),
     "sym_integrate": ("Algebra", "sym_integrate{expression, variable?, lower?, upper?}", "Indefinite integral, or a definite integral when both bounds are given.", ['sym_integrate{"x^2", "x"}', 'sym_integrate{"x^2", "x", 0, 3}  # 9']),
+    "sym_limit": ("Algebra", "sym_limit{expression, variable?, target?, direction?}", "Evaluate a two-sided or one-sided limit. Quotients with removable 0/0 forms use symbolic L'Hopital differentiation.", ['sym_limit{"sin(x)/x", "x", 0}  # 1', 'sym_limit{"1/x", "x", 0, "right"}  # infinity']),
+    "sym_series": ("Algebra", "sym_series{expression, variable?, center?, order?}", "Return the Taylor polynomial through the requested order (maximum 20).", ['sym_series{"e^x", "x", 0, 4}  # 1 + x + 0.5x^2 + (1/6)x^3 + (1/24)x^4']),
+    "sym_partial_fractions": ("Algebra", "sym_partial_fractions{expression, variable?}", "Decompose a univariate rational function with supported rational linear factors or one irreducible quadratic.", ['sym_partial_fractions{"1/(x^2-1)", "x"}']),
     "sym_solve": ("Algebra", "sym_solve{equation, ...}", "Solve one equation or a system of equations. Returns a dictionary of variable -> solutions.", ['sym_solve{"x^2 - 4 = 0"}', 'sym_solve{"x + y = 3", "x - y = 1"}']),
     "sym_factor": ("Algebra", "sym_factor{expression, variable?}", "Factor a polynomial over the rationals.", ['sym_factor{"x^3 - x", "x"}  # x(x - 1)(x + 1)']),
     "sym_table": ("Algebra", "sym_table{expression, variable, start, stop, step?}", "Table of values of an expression.", ['sym_table{"x^2", "x", 0, 3}']),
@@ -805,6 +815,8 @@ _BUILTIN_HELP = {
     "sym_vars": ("Algebra", "sym_vars{}", "List symbolic variables, functions and matrices.", ['sym_vars{}']),
     "sym_reset": ("Algebra", "sym_reset{}", "Forget every symbolic variable, function and matrix.", ['sym_reset{}']),
     "element": ("Chemistry", "element{symbol, field?}", "Look up a periodic-table element, optionally returning one field.", ['element{"Na", "atomic_mass"}']),
+    "molecule": ("Chemistry", "molecule{name_or_formula}", "Look up a bundled molecule record by name or formula.", ['let water = molecule{"H2O"}', 'water.molecular_weight']),
+    "reaction": ("Chemistry", "reaction{equation}", "Create a balanced Reaction value from a formula equation such as H2 + O2 -> H2O.", ['let combustion = reaction{"CH4 + O2 -> CO2 + H2O"}', 'combustion.atom_balance']),
     "count_atoms": ("Chemistry", "count_atoms{formula, element_symbol}", "Count atoms of an element in a chemical formula.", ['count_atoms{"H2SO4", "O"}  # 4']),
     "molar_mass": ("Chemistry", "molar_mass{formula}", "Calculate the molar mass of a chemical formula.", ['molar_mass{"H2O"}']),
     "empirical_formula": ("Chemistry", "empirical_formula{formula}", "Calculate the empirical formula from a molecular formula.", ['empirical_formula{"C6H12O6"}  # CH2O']),
@@ -881,15 +893,23 @@ _HELP_TOPICS = {
         "algebra let a = 3 | algebra f(x) = x^2 + a | algebra f(2)",
         "algebra diff x: x^3 + 2x | algebra diff x 2: x^4 | algebra integrate x from 0 to 3: x^2",
         "algebra solve x^2 - 4 = 0 | algebra solve x + y = 3; x - y = 1 | algebra factor x: x^3 - x",
+        "algebra limit x to 0: sin(x)/x | algebra series x around 0 order 5: e^x",
         "algebra eval x=2, y=3: x*y | algebra table x=0..5 step 1: x^2 | algebra plot x from -5 to 5: sin(x)",
         "algebra let A = \\begin{matrix}1 & 2 \\\\ 3 & 4\\end{matrix} | algebra det(A) | algebra inv(A)",
         "algebra set precision 50 | algebra set mode standard | algebra vars | algebra reset | algebra help",
-        "Functions: sym_eval, sym_diff, sym_integrate, sym_solve, sym_factor, sym_table, sym_let, sym_define, sym_set, sym_vars, sym_reset.",
+        "Functions: sym_eval, sym_diff, sym_integrate, sym_limit, sym_series, sym_partial_fractions, sym_solve, sym_factor, sym_table, sym_let, sym_define, sym_set, sym_vars, sym_reset.",
         "Example: sym_diff{\"x^3 + 2x\", \"x\"}  # 3x^2 + 2",
         "Example: let slope = fn{f -> sym_diff{f, \"x\"}}  then  slope{\"x^2\"}  # 2x",
         "Symbolic variables are separate from ChemQL `let` variables. Use `${...}` in a string to pass a ChemQL value in: \"x^2 + ${n}\".",
     ]),
-    "chemistry": ("Chemistry Functions", ["molar_mass{formula}", "count_atoms{formula, element_symbol}", "empirical_formula{formula}", "element{symbol, field?}"]),
+    "chemistry": ("Chemistry Functions", ["molar_mass{formula}", "count_atoms{formula, element_symbol}", "empirical_formula{formula}", "element{symbol, field?}", "molecule{name_or_formula}", "reaction{equation}", "uncertain{value, uncertainty}", "predict <coefficient><molecule> ..."]),
+    "predict": ("Reaction prediction", [
+        "predict <coefficient><molecule> ... searches stored reactions first.",
+        "Offline rules cover complete combustion, hydrogen-halogen synthesis, selected thermal decompositions, and selected complete neutralizations.",
+        "Stored reaction coefficients may be supplied at any common scale.",
+        "Predictions are candidates, not guarantees; rule-based results include source and assumptions.",
+        "Rules do not predict kinetics, limiting reagents, reaction conditions, selectivity, or yield.",
+    ]),
     "data_analysis": ("Data Analysis Tools", [
         "── Terminal charts (draw_* return a text string) ──────────────────────",
         "draw_bar_chart{values, labels?}",
@@ -4837,6 +4857,16 @@ class Reaction:
     def __repr__(self):
         return self.name
 
+    @property
+    def atom_balance(self):
+        """Net atom counts (products minus reactants) for formula-based participants."""
+        balance = {}
+        for sign, participants in ((-1, self.reactants), (1, self.products)):
+            for item in participants:
+                for symbol, count in _formula_counts(item["molecule"]).items():
+                    balance[symbol] = balance.get(symbol, 0) + sign * count * item["stoichiometric_coefficient"]
+        return {symbol: count for symbol, count in balance.items() if count}
+
 
 REACTIONS = [Reaction(item["id"], item["name"], item["reaction_type"], item["reversible"], item["reactants"], item["products"], item["conditions"], item["notes"], item.get("source", "")) for item in reactions]
 
@@ -5273,17 +5303,50 @@ def balance_stoichiometry(reactants, products, reversible=None):
     )
 
 
+def _builtin_molecule(value):
+    molecule = find_molecule(value)
+    if molecule is None:
+        raise ValueError(f"No bundled molecule matches {value!r}.")
+    return molecule
+
+
+def _builtin_reaction(equation):
+    if not isinstance(equation, str):
+        raise ValueError("reaction{equation} expects text.")
+    match = re.fullmatch(r"\s*(.*?)\s*(<->|⇌|->|→|=)\s*(.*?)\s*", equation)
+    if not match or not match.group(1) or not match.group(3):
+        raise ValueError("Reaction equation needs two non-empty sides separated by ->, <->, or =.")
+
+    def species(side):
+        parts = [part.strip() for part in side.split("+")]
+        if any(not part for part in parts):
+            raise ValueError("Reaction equation contains an empty species.")
+        formulas = []
+        for part in parts:
+            coefficient = re.match(r"^\d+\s*(.+)$", part)
+            formulas.append(coefficient.group(1) if coefficient else part)
+        return formulas
+
+    arrow = match.group(2)
+    reversible = True if arrow in {"<->", "⇌"} else False if arrow in {"->", "→"} else None
+    return balance_stoichiometry(species(match.group(1)), species(match.group(3)), reversible)
+
+
 def _execute_balance_command(text):
     text = text.split("//", 1)[0].rstrip()
-    match = re.fullmatch(
-        r"\s*balance\s+((?:\S+?\s*)(?:\+\s*\S+?)*)\s*(<->|->)\s*(\S+)\s*",
-        text,
-        re.IGNORECASE,
-    )
-    if not match:
+    command = re.match(r"\s*balance\s+", text, re.IGNORECASE)
+    if command is None:
         raise ValueError("Usage: balance <reactants> ->|<-> <products>")
-    reactants, arrow, products = match.groups()
-    reversible = arrow == "<->"
+    equation = text[command.end():]
+    arrows = list(re.finditer(r"<->|->", equation))
+    if len(arrows) != 1:
+        raise ValueError("Usage: balance <reactants> ->|<-> <products>")
+    arrow = arrows[0]
+    reactants = equation[:arrow.start()].strip()
+    products = equation[arrow.end():].strip()
+    if not reactants or not products:
+        raise ValueError("Usage: balance <reactants> ->|<-> <products>")
+    reversible = arrow.group() == "<->"
     return balance_stoichiometry(reactants, products, reversible)
 
 
@@ -5915,6 +5978,7 @@ python_globals.update({
     "unit_dimension_name": unit_dimension_name,
     "all_known_unit_symbols": all_known_unit_symbols,
     "__chemql_q": _make_quantity,
+    "__chemql_uncertain": UncertainValue,
     "__chemql_math": lambda text: _chemql_math(text),
     "__chemql_fn": _make_lambda,
     "__chemql_fnref": ChemQLFunctionRef,
@@ -8910,7 +8974,13 @@ def process_lines(lines):
             i += 1
             continue
 
-        for command in split_commands(line):
+        algebra_line = _algebra.match_command(line)
+        if algebra_line is not None and not _algebra_name_is_taken(line):
+            commands = [line]
+        else:
+            commands = split_commands(line)
+
+        for command in commands:
             command = command.strip()
             if not command:
                 continue
@@ -9040,6 +9110,11 @@ def parse_reactants(values):
 
     while index < len(values):
         value = values[index]
+        if value == "+":
+            if index == 0 or index == len(values) - 1 or values[index - 1] == "+" or values[index + 1] == "+":
+                raise ValueError("Expected a molecule on both sides of `+`")
+            index += 1
+            continue
         coefficient = 1
 
         if value.isdigit():
@@ -9077,23 +9152,28 @@ def _reaction_side_counts(participants):
     return counts
 
 
+def _normalized_stoichiometry(counts):
+    divisor = math.gcd(*counts.values()) if counts else 1
+    return {formula: coefficient // divisor for formula, coefficient in counts.items()}
+
+
 def _reaction_conditions_match(reaction):
     conditions = reaction.conditions
     temperature = conditions.get("temperature_k")
-    if temperature is not None:
-        current_temperature = reaction_state["temperature_k"]
-        if current_temperature is None or abs(current_temperature - temperature) > REACTION_TEMPERATURE_TOLERANCE_K:
+    current_temperature = reaction_state["temperature_k"]
+    if temperature is not None and current_temperature is not None:
+        if abs(current_temperature - temperature) > REACTION_TEMPERATURE_TOLERANCE_K:
             return False
 
     pressure = conditions.get("pressure_pa")
-    if pressure is not None:
-        current_pressure = reaction_state["pressure_pa"]
-        if current_pressure is None:
-            return False
+    current_pressure = reaction_state["pressure_pa"]
+    if pressure is not None and current_pressure is not None:
         tolerance = abs(pressure) * REACTION_PRESSURE_TOLERANCE
         if abs(current_pressure - pressure) > tolerance:
             return False
 
+    if not reaction_state["catalysts"]:
+        return True
     required_catalysts = {
         item.casefold() for item in conditions.get("catalysts", [])
     }
@@ -9158,6 +9238,175 @@ def react(values):
         "molecule": [item[0] for item in resolved],
         "stoichiometric_coefficient": [item[1] for item in resolved],
         "phase": [item[2] or "" for item in resolved],
+    })
+
+
+def predict_reaction(values):
+    """Suggest stored reactions or apply a small set of explicit reaction rules."""
+    if not values:
+        return "Usage: predict <coefficient><molecule> ..."
+    try:
+        reactants = parse_reactants(values)
+    except ValueError as exc:
+        return str(exc)
+
+    matches = []
+    for reaction in REACTIONS:
+        if _normalized_stoichiometry(reactants) == _normalized_stoichiometry(
+            _reaction_side_counts(reaction.reactants)
+        ):
+            matches.append(reaction)
+        elif reaction.reversible is True and _normalized_stoichiometry(
+            reactants
+        ) == _normalized_stoichiometry(_reaction_side_counts(reaction.products)):
+            matches.append(reaction)
+    if matches:
+        return ReturnTable({
+            "name": [reaction.name for reaction in matches],
+            "equation": [str(reaction) for reaction in matches],
+            "source": [reaction.source for reaction in matches],
+            "notes": [reaction.notes for reaction in matches],
+        })
+
+    formulas = {formula.casefold(): formula for formula in reactants}
+    rule_specs = [
+        ({"h2o2"}, ["H2O2"], ["H2O", "O2"], "decomposition",
+         "Hydrogen peroxide decomposition", "Assumes thermal or catalytic decomposition."),
+        ({"caco3"}, ["CaCO3"], ["CaO", "CO2"], "decomposition",
+         "Calcium carbonate decomposition", "Assumes strong heating of calcium carbonate."),
+        ({"nahco3"}, ["NaHCO3"], ["Na2CO3", "CO2", "H2O"], "decomposition",
+         "Sodium bicarbonate decomposition", "Assumes thermal decomposition."),
+        ({"kclo3"}, ["KClO3"], ["KCl", "O2"], "decomposition",
+         "Potassium chlorate decomposition", "Assumes thermal decomposition, typically with a catalyst."),
+        ({"hcl", "naoh"}, ["HCl", "NaOH"], ["NaCl", "H2O"], "neutralization",
+         "Hydrochloric acid and sodium hydroxide neutralization",
+         "Assumes complete acid-base neutralization."),
+        ({"hcl", "koh"}, ["HCl", "KOH"], ["KCl", "H2O"], "neutralization",
+         "Hydrochloric acid and potassium hydroxide neutralization",
+         "Assumes complete acid-base neutralization."),
+        ({"hno3", "naoh"}, ["HNO3", "NaOH"], ["NaNO3", "H2O"], "neutralization",
+         "Nitric acid and sodium hydroxide neutralization",
+         "Assumes complete acid-base neutralization."),
+        ({"hno3", "koh"}, ["HNO3", "KOH"], ["KNO3", "H2O"], "neutralization",
+         "Nitric acid and potassium hydroxide neutralization",
+         "Assumes complete acid-base neutralization."),
+        ({"h2so4", "naoh"}, ["H2SO4", "NaOH"], ["Na2SO4", "H2O"], "neutralization",
+         "Sulfuric acid and sodium hydroxide neutralization",
+         "Assumes complete acid-base neutralization."),
+        ({"h2so4", "koh"}, ["H2SO4", "KOH"], ["K2SO4", "H2O"], "neutralization",
+         "Sulfuric acid and potassium hydroxide neutralization",
+         "Assumes complete acid-base neutralization."),
+        ({"h3po4", "naoh"}, ["H3PO4", "NaOH"], ["Na3PO4", "H2O"], "neutralization",
+         "Phosphoric acid and sodium hydroxide neutralization",
+         "Assumes complete neutralization to the normal phosphate salt."),
+    ]
+    for required, rule_reactants, products, reaction_type, name, assumption in rule_specs:
+        if set(formulas) != required:
+            continue
+        try:
+            balanced = balance_stoichiometry(rule_reactants, products, reversible=False)
+        except ValueError as exc:
+            return f"Could not balance predicted products: {exc}"
+        candidate = Reaction(
+            f"rule-{reaction_type}-{name.lower().replace(' ', '-')}",
+            f"{name} (rule-based)",
+            reaction_type,
+            False,
+            balanced.reactants,
+            balanced.products,
+            {"assumption": assumption},
+            assumption + " The equation is a candidate and does not predict rate, yield, or conditions.",
+            "ChemQL rule-based predictor",
+            equation=balanced.equation.split("\t", 1)[0],
+        )
+        return ReturnTable({
+            "name": [candidate.name],
+            "equation": [str(candidate)],
+            "source": [candidate.source],
+            "notes": [candidate.notes],
+        })
+
+    halogens = {
+        "f2": ("F2", "HF"),
+        "cl2": ("Cl2", "HCl"),
+        "br2": ("Br2", "HBr"),
+        "i2": ("I2", "HI"),
+    }
+    if (
+        len(formulas) == 2
+        and "h2" in formulas
+        and len(set(formulas) & set(halogens)) == 1
+    ):
+        halogen = next(formula for formula in formulas if formula in halogens)
+        halogen_formula, product_formula = halogens[halogen]
+        rule_reactants = ["H2", halogen_formula]
+        products = [product_formula]
+        try:
+            balanced = balance_stoichiometry(rule_reactants, products, reversible=False)
+        except ValueError as exc:
+            return f"Could not balance predicted products: {exc}"
+        candidate = Reaction(
+            f"rule-hydrogen-halogen-{halogen}",
+            "Hydrogen-halogen synthesis (rule-based)",
+            "synthesis",
+            False,
+            balanced.reactants,
+            balanced.products,
+            {"assumption": "direct combination of hydrogen and a halogen"},
+            "Assumes direct combination. This candidate does not predict reaction rate, yield, or conditions.",
+            "ChemQL rule-based predictor",
+            equation=balanced.equation.split("\t", 1)[0],
+        )
+        return ReturnTable({
+            "name": [candidate.name],
+            "equation": [str(candidate)],
+            "source": [candidate.source],
+            "notes": [candidate.notes],
+        })
+
+    oxygen = next((formula for formula in reactants if formula.casefold() == "o2"), None)
+    fuels = [formula for formula in reactants if formula.casefold() != "o2"]
+    if oxygen is None or len(fuels) != 1:
+        return "No supported prediction rule matches these reactants"
+
+    fuel = _reaction_formula(fuels[0])
+    for token in values:
+        if token.isdigit():
+            continue
+        token_formula = re.sub(r"^\d+(?=[A-Za-z])", "", token)
+        candidate = _reaction_formula(token_formula)
+        if candidate.casefold() == fuels[0]:
+            fuel = candidate
+            break
+    try:
+        composition = _formula_counts(fuel)
+    except ValueError as exc:
+        return f"Cannot evaluate prediction rule: {exc}"
+    if not {"C", "H"}.issubset(composition) or set(composition) - {"C", "H", "O"}:
+        return "No supported prediction rule matches these reactants"
+    try:
+        balanced = balance_stoichiometry([fuel, "O2"], ["CO2", "H2O"], reversible=False)
+    except ValueError as exc:
+        return f"Could not balance predicted products: {exc}"
+
+    candidate = Reaction(
+        "rule-complete-combustion",
+        "Complete combustion (rule-based)",
+        "combustion",
+        False,
+        balanced.reactants,
+        balanced.products,
+        {"assumption": "complete combustion"},
+        "Hypothesis from a general formula rule; assumes complete combustion and "
+        "does not predict kinetics, selectivity, or yield.",
+        "ChemQL built-in rule",
+        equation=balanced.equation.split("\t", 1)[0],
+    )
+    return ReturnTable({
+        "name": [candidate.name],
+        "equation": [str(candidate)],
+        "source": [candidate.source],
+        "notes": [candidate.notes],
     })
 
 
@@ -9304,6 +9553,8 @@ def execute(arguments, query_text=None, positions=None):
 
     if arguments[0] == "react":
         return react(arguments[1:])
+    if arguments[0] == "predict":
+        return predict_reaction(arguments[1:])
 
     # Convenience aliases for very common lookups.
     # These are syntactic sugar for normal search queries.
@@ -9622,6 +9873,7 @@ HELP = (
     "  \x1b[92mfindmol \"Water\"              \x1b[0m \x1b[90m│\x1b[0m Find a molecule\n"
     "  \x1b[92mfindre \"Haber process\"       \x1b[0m \x1b[90m│\x1b[0m Find a reaction\n"
     "  \x1b[92mbalance H2 + O2 -> H2O       \x1b[0m \x1b[90m│\x1b[0m Balance a chemical equation\n"
+    "  \x1b[92mpredict CH4 O2               \x1b[0m \x1b[90m│\x1b[0m Suggest products from stored data or a documented rule\n"
     "  \x1b[92mhelp  or  ?                  \x1b[0m \x1b[90m│\x1b[0m Display this help message\n"
     "  \x1b[92mhelp{read_csv}               \x1b[0m \x1b[90m│\x1b[0m Show detailed built-in documentation\n"
     "  \x1b[92mhelp{stdlib}                 \x1b[0m \x1b[90m│\x1b[0m List standard-library packages\n"
@@ -9664,6 +9916,7 @@ HELP = (
     "  \x1b[1;96mbalance H2 + O2 -> H2O       \x1b[0m \x1b[90m│\x1b[0m Balance an equation\n"
     "  \x1b[1;96mbalance N2 + H2 <-> NH3      \x1b[0m \x1b[90m│\x1b[0m Balance a reversible equation\n"
     "  \x1b[1;96mreact N2 3H2                 \x1b[0m \x1b[90m│\x1b[0m Find a matching stored reaction\n"
+    "  \x1b[1;96mpredict CH4 O2               \x1b[0m \x1b[90m│\x1b[0m Suggest a candidate and show its source / assumptions\n"
     "  \x1b[1;96mset temperature 150C         \x1b[0m \x1b[90m│\x1b[0m Set the reaction temperature\n"
     "  \x1b[1;96mset pressure 1atm            \x1b[0m \x1b[90m│\x1b[0m Set the reaction pressure\n"
     "  \x1b[1;96mset catalysts iron zinc      \x1b[0m \x1b[90m│\x1b[0m Set available catalysts\n"
@@ -9835,7 +10088,7 @@ class ChemqlLexer(Lexer):
 
     COMMANDS = {
         "search", "source", "list", "clear", "exit", "findel", "findmol",
-        "findre", "set", "add", "remove", "react", "balance", "conditions",
+        "findre", "set", "add", "remove", "react", "predict", "balance", "conditions",
         "view", "help", "dump", "version", "return", "union", "intersection",
         "let", "unset", "variables", "macros", "definitions",
         "define", "func", "struct", "record", "enum", "risk", "fix", "cleanup",
@@ -10033,7 +10286,7 @@ class ChemqlLexer(Lexer):
                     tokens.append((style, word))
                     i += len(word)
                     continue
-                operator = next((op for op in ("**", "//", "!=", ">=", "<=", "==", "+=", "-=", "*=", "/=", "->", "<->", "=", ">", "<", "+", "-", "*", "/", "%") if line.startswith(op, i)), None)
+                operator = next((op for op in ("<->", "**", "//", "!=", ">=", "<=", "==", "+=", "-=", "*=", "/=", "->", "+/-", "±", "=", ">", "<", "+", "-", "*", "/", "%") if line.startswith(op, i)), None)
                 if operator:
                     tokens.append(("class:operator", operator))
                     i += len(operator)
@@ -10087,7 +10340,7 @@ class ChemqlCompleter(Completer):
 
     COMMANDS = (
         "search", "source", "list", "clear", "return", "exit", "findel", "findmol",
-        "findre", "set", "add", "remove", "react", "balance", "conditions", "version",
+        "findre", "set", "add", "remove", "react", "predict", "balance", "conditions", "version",
         "help", "view", "dump", "let", "unset", "variables", "func", "define", "struct",
         "record", "enum", "risk", "fix", "cleanup", "signal", "import", "definitions", "macros",
         "endfor", "endwhile", "endif", "endrisk", "endstruct", "endrecord", "endenum", "endfunc", "enddefine",

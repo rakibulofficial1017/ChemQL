@@ -456,6 +456,8 @@ class Quantity:
 
     # ----- arithmetic -----
     def __add__(self, other):
+        if isinstance(other, UncertainValue):
+            return other.__radd__(self)
         if isinstance(other, (int, float)) and not isinstance(other, bool) and other == 0:
             return self
         return Quantity(self.value + self._coerce_same(other, "add"), self.unit)
@@ -463,6 +465,8 @@ class Quantity:
     __radd__ = __add__
 
     def __sub__(self, other):
+        if isinstance(other, UncertainValue):
+            return other.__rsub__(self)
         return Quantity(self.value - self._coerce_same(other, "subtract"), self.unit)
 
     def __rsub__(self, other):
@@ -487,6 +491,8 @@ class Quantity:
         return Quantity(value, unit)
 
     def __mul__(self, other):
+        if isinstance(other, UncertainValue):
+            return other.__rmul__(self)
         if isinstance(other, Quantity):
             a, b = self._absolute(), other._absolute()
             return self._finish(a.value * b.value, _merge(a.unit.parts, b.unit.parts))
@@ -500,6 +506,8 @@ class Quantity:
         return NotImplemented
 
     def __truediv__(self, other):
+        if isinstance(other, UncertainValue):
+            return other.__rtruediv__(self)
         if isinstance(other, Quantity):
             a, b = self._absolute(), other._absolute()
             if b.value == 0:
@@ -600,6 +608,134 @@ class Quantity:
         return (Quantity, (self.value, str(self.unit)))
 
 
+class UncertainValue:
+    """A value with an independent standard uncertainty."""
+
+    __slots__ = ("nominal", "_uncertainty")
+    __array_priority__ = 1001
+
+    def __init__(self, nominal, uncertainty):
+        if isinstance(nominal, Quantity):
+            if isinstance(uncertainty, Quantity):
+                if uncertainty.unit.dims != nominal.unit.dims:
+                    raise UnitError("A value and its uncertainty must have compatible units.")
+                sigma_si = abs(uncertainty.value * uncertainty.unit.factor)
+            else:
+                sigma_si = abs(float(uncertainty) * nominal.unit.factor)
+            self._uncertainty = sigma_si / nominal.unit.factor
+        else:
+            if isinstance(uncertainty, Quantity):
+                if not uncertainty.unit.dimensionless:
+                    raise UnitError("A plain value cannot have an uncertainty with units.")
+                sigma_si = abs(uncertainty.si())
+            else:
+                sigma_si = abs(float(uncertainty))
+            self._uncertainty = sigma_si
+        self.nominal = nominal
+
+    @property
+    def value(self):
+        return self.nominal
+
+    @property
+    def uncertainty(self):
+        if isinstance(self.nominal, Quantity):
+            return Quantity(self._uncertainty, self.nominal.unit)
+        return self._uncertainty
+
+    @property
+    def sigma(self):
+        return self.uncertainty
+
+    def _nominal_si(self):
+        return self.nominal.si() if isinstance(self.nominal, Quantity) else float(self.nominal)
+
+    def _uncertainty_si(self):
+        if isinstance(self.nominal, Quantity):
+            return self._uncertainty * self.nominal.unit.factor
+        return self._uncertainty
+
+    @staticmethod
+    def _as_uncertain(value):
+        return value if isinstance(value, UncertainValue) else UncertainValue(value, 0)
+
+    @staticmethod
+    def _from_si(nominal, uncertainty_si):
+        if isinstance(nominal, Quantity):
+            return UncertainValue(
+                nominal,
+                Quantity(uncertainty_si / nominal.unit.factor, nominal.unit),
+            )
+        return UncertainValue(nominal, uncertainty_si)
+
+    def __add__(self, other):
+        other = self._as_uncertain(other)
+        nominal = self.nominal + other.nominal
+        uncertainty = math.hypot(self._uncertainty_si(), other._uncertainty_si())
+        return self._from_si(nominal, uncertainty)
+
+    __radd__ = __add__
+
+    def __sub__(self, other):
+        other = self._as_uncertain(other)
+        nominal = self.nominal - other.nominal
+        uncertainty = math.hypot(self._uncertainty_si(), other._uncertainty_si())
+        return self._from_si(nominal, uncertainty)
+
+    def __rsub__(self, other):
+        other = self._as_uncertain(other)
+        return other.__sub__(self)
+
+    def __mul__(self, other):
+        other = self._as_uncertain(other)
+        nominal = self.nominal * other.nominal
+        x, y = self._nominal_si(), other._nominal_si()
+        sx, sy = self._uncertainty_si(), other._uncertainty_si()
+        uncertainty = math.hypot(y * sx, x * sy)
+        return self._from_si(nominal, uncertainty)
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other):
+        other = self._as_uncertain(other)
+        x, y = self._nominal_si(), other._nominal_si()
+        if y == 0:
+            raise ZeroDivisionError("division by a zero uncertain value")
+        nominal = self.nominal / other.nominal
+        sx, sy = self._uncertainty_si(), other._uncertainty_si()
+        uncertainty = math.hypot(sx / y, x * sy / (y * y))
+        return self._from_si(nominal, uncertainty)
+
+    def __rtruediv__(self, other):
+        return self._as_uncertain(other).__truediv__(self)
+
+    def __pow__(self, exponent):
+        if isinstance(exponent, Quantity) or isinstance(exponent, bool) or not isinstance(exponent, (int, float)):
+            raise UnitError("The exponent of an uncertain value must be a plain number.")
+        x = self._nominal_si()
+        nominal = self.nominal ** exponent
+        uncertainty = abs(exponent * (x ** (exponent - 1))) * self._uncertainty_si()
+        return self._from_si(nominal, uncertainty)
+
+    def __neg__(self):
+        return self._from_si(-self.nominal, self._uncertainty_si())
+
+    def __float__(self):
+        return float(self.nominal)
+
+    def __str__(self):
+        if isinstance(self.nominal, Quantity):
+            return "%s ± %s %s" % (
+                _fmt_number(self.nominal.value),
+                _fmt_number(self._uncertainty),
+                self.nominal.unit,
+            )
+        return "%s ± %s" % (_fmt_number(self.nominal), _fmt_number(self._uncertainty))
+
+    def __repr__(self):
+        return str(self)
+
+
 def _fmt_number(value):
     if isinstance(value, int):
         return str(value)
@@ -638,7 +774,8 @@ def parse_quantity(text):
     return quantity(number, match.group(2))
 
 
-_NUMBER = re.compile(r"(?<![\w.])(?:\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)")
+_NUMBER_TEXT = r"(?:\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)"
+_NUMBER = re.compile(r"(?<![\w.])" + _NUMBER_TEXT)
 
 
 def rewrite_quantities(code, is_variable=None, constructor="__chemql_q"):
@@ -681,6 +818,38 @@ def rewrite_quantities(code, is_variable=None, constructor="__chemql_q"):
             match = _NUMBER.match(code, i)
             if match and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_.")):
                 number_end = match.end()
+                uncertainty_match = re.match(
+                    r"\s*(?:±|\+/-)\s*(" + _NUMBER_TEXT + r")",
+                    code[number_end:],
+                )
+                if uncertainty_match:
+                    uncertainty_end = number_end + uncertainty_match.end()
+                    unit_start = uncertainty_end
+                    while unit_start < n and code[unit_start] in " \t":
+                        unit_start += 1
+                    parts = ()
+                    unit_end = unit_start
+                    if unit_start < n and (code[unit_start].isalpha() or code[unit_start] in "°µμΩÅ"):
+                        result = _scan_unit(code, unit_start, is_variable)
+                        if result is not None:
+                            parts, unit_end = result
+                    if parts:
+                        unit_text = re.sub(r"\s*([*/])\s*", r"\1", code[unit_start:unit_end].strip())
+                        out.append(
+                            "__chemql_uncertain(%s(%s, %r), %s(%s, %r))"
+                            % (
+                                constructor, match.group(0), unit_text,
+                                constructor, uncertainty_match.group(1), unit_text,
+                            )
+                        )
+                        i = unit_end
+                        continue
+                    out.append(
+                        "__chemql_uncertain(%s, %s)"
+                        % (match.group(0), uncertainty_match.group(1))
+                    )
+                    i = uncertainty_end
+                    continue
                 j = number_end
                 while j < n and code[j] in " \t":
                     j += 1

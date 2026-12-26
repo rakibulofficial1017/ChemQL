@@ -24,8 +24,9 @@ from . import engine, helper
 
 __all__ = [
     "AlgebraError", "run", "run_value", "match_command", "sym_eval", "sym_diff", "sym_integrate",
-    "sym_solve", "sym_factor", "sym_let", "sym_define", "sym_set", "sym_reset", "sym_vars",
-    "sym_table", "snapshot", "restore", "set_plot_guard",
+    "sym_solve", "sym_factor", "sym_limit", "sym_series", "sym_partial_fractions", "sym_let",
+    "sym_define", "sym_set", "sym_reset", "sym_vars", "sym_table", "snapshot", "restore",
+    "set_plot_guard",
 ]
 
 
@@ -148,6 +149,34 @@ def sym_solve(*equations):
 def sym_factor(expression, variable="x"):
     """Factor a polynomial over the rationals: sym_factor{"x^3 - x", "x"}."""
     return _plain(run_value(f"factor {_name(variable)}: {_text_of(expression)}"))
+
+
+def sym_limit(expression, variable="x", target=0, direction="both"):
+    """Limit from both sides, left, or right: sym_limit{"sin(x)/x", "x", 0}."""
+    side = _text_of(direction).strip().lower()
+    if side not in {"both", "left", "right"}:
+        raise AlgebraError('Limit direction must be "both", "left", or "right"')
+    target_text = _text_of(target).strip()
+    if target_text.casefold() in {"inf", "infinity", "+inf", "+infinity", "∞"}:
+        target_text = "+infinity"
+    elif target_text.casefold() in {"-inf", "-infinity", "-∞"}:
+        target_text = "-infinity"
+    return _plain(run_value(
+        f"__limit__ {_name(variable)} {side} {target_text}: {_text_of(expression)}"
+    ))
+
+
+def sym_series(expression, variable="x", center=0, order=5):
+    """Return the Taylor polynomial through `order` at `center`."""
+    return _plain(run_value(
+        f"series {_name(variable)} around {_text_of(center)} order {int(order)}: "
+        f"{_text_of(expression)}"
+    ))
+
+
+def sym_partial_fractions(expression, variable="x"):
+    """Decompose a supported rational function into partial fractions."""
+    return _plain(run_value(f"apart {_name(variable)}: {_text_of(expression)}"))
 
 
 def sym_let(name, expression):
