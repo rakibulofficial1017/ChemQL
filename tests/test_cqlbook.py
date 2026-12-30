@@ -179,8 +179,8 @@ def test_cli_rejects_bad_input(tmp_path, capsys):
 
 # --- version --------------------------------------------------------------------------------------------------------------------------------
 def test_version_is_1_9_0():
-    assert chemql.__version__ == "1.10.1"
-    assert Notebook.new().metadata["chemql_version"] == "1.10.1"
+    assert chemql.__version__ == "1.10.3"
+    assert Notebook.new().metadata["chemql_version"] == "1.10.3"
 
 
 # --- running cells in the background: live output, input, interrupt --------------------------------------------------------------------------

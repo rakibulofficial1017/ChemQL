@@ -19,6 +19,17 @@ def test_adjacent_function_calls_compose_as_an_expression():
     assert chemql.process_inline("int{1}+int{1}") == 2
 
 
+def test_execute_query_text_supports_repl_commands(monkeypatch):
+    monkeypatch.delitem(chemql.python_globals, "api_probe", raising=False)
+    monkeypatch.setattr(
+        chemql, "CHEMQL_VARIABLES", chemql.CHEMQL_VARIABLES.copy()
+    )
+
+    assert chemql.execute_query_text("let api_probe = 4") is None
+    assert chemql.execute_query_text("api_probe + 1") == 5
+    assert chemql.execute_query_text("algebra diff x: x^3") == "3x^2"
+
+
 def test_python_call_can_print_a_string_containing_an_opening_bracket(capsys):
     chemql.process_inline('print("[")')
 

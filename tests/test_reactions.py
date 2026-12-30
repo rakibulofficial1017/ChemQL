@@ -211,6 +211,29 @@ def test_predict_applies_additional_rule_families(reactants, equation_fragment):
     assert "predict" in result["notes"][0]
 
 
+@pytest.mark.parametrize(
+    ("reactants", "equation_fragment"),
+    [
+        (["K2CO3", "HNO3"], "K₂CO₃ + 2 HNO₃ → 2 KNO₃ + CO₂ + H₂O"),
+        (["C3H6", "Cl2"], "C₃H₆ + Cl₂ → C₃H₆Cl₂"),
+        (["Mg", "H2SO4"], "Mg + H₂SO₄ → MgSO₄ + H₂"),
+        (["AgNO3", "NaCl"], "AgNO₃ + NaCl → AgCl + NaNO₃"),
+    ],
+)
+def test_predict_generalizes_reaction_families(reactants, equation_fragment):
+    result = chemql.execute(["predict", *reactants])
+
+    assert isinstance(result, chemql.ReturnTable)
+    assert equation_fragment in result["equation"][0]
+    assert result["source"] == ["ChemQL rule-based predictor"]
+
+
+def test_predict_reports_no_net_reaction_when_double_displacement_products_are_soluble():
+    result = chemql.execute(["predict", "NaCl", "KNO3"])
+
+    assert result == "No net reaction: all possible products remain soluble."
+
+
 def test_predict_keeps_grouped_formulas_intact_in_command_text():
     result = chemql.process_inline("predict H2SO4 + Al(OH)3")
 

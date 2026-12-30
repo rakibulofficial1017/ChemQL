@@ -106,7 +106,7 @@ __all__ = [
     "__version__"
 ]
 
-__version__ = "1.10.1"
+__version__ = "1.10.3"
 
 # Persistent preprocessor/function state for the current ChemQL session.
 DEFINITIONS = {}
@@ -2620,7 +2620,9 @@ def _call_function(name, arguments):
         parameter_names.append(parameter_name)
     if definition.get("parameters_defined", False):
         for parameter, value in zip(parameters, values):
-            python_globals[parameter["name"]] = value
+            parameter_name = parameter["name"]
+            python_globals[parameter_name] = value
+            CHEMQL_VARIABLES.add(parameter_name)
 
     def substitute_parameters(source):
         """Replace positional parameters while preserving string semantics."""
@@ -6773,16 +6775,16 @@ def _as_result_list(result):
     return result if isinstance(result, list) else [result]
 
 
-def execute_query_text(text):
-    """Execute plain query-language text."""
+def _execute_query_language_text(text):
+    """Execute query-language text without REPL command dispatch."""
     text = text.strip()
     text = _expand_function_calls(text)
     set_expression = _split_set_operations(text)
     if set_expression:
         parts, ops = set_expression
-        result = _as_result_list(execute_query_text(parts[0]))
+        result = _as_result_list(_execute_query_language_text(parts[0]))
         for operator, part in zip(ops, parts[1:]):
-            right = _as_result_list(execute_query_text(part))
+            right = _as_result_list(_execute_query_language_text(part))
             def identity(item):
                 if hasattr(item, "id"): return ("id", getattr(item, "id"))
                 if hasattr(item, "number"): return ("number", getattr(item, "number"))
@@ -6816,9 +6818,14 @@ def execute_query_text(text):
         raise
 
 
+def execute_query_text(text):
+    """Execute one complete ChemQL REPL line and return its result."""
+    return process_inline(text)
+
+
 def execute_query(query: str) -> str | Molecule | Element | Reaction | list | None | Unknown:
     """Execute a Chemql query through the public programmatic API."""
-    result = execute_query_text(query)
+    result = _execute_query_language_text(query)
 
     if isinstance(result, (str, Molecule, Element, Reaction, Unknown)):
         return result
@@ -6832,7 +6839,7 @@ def execute_query(query: str) -> str | Molecule | Element | Reaction | list | No
 def execute_query_block(text):
     # Hybrid code needs the raw query result, so it intentionally bypasses
     # the public Unknown wrapper.
-    return execute_query_text(text)
+    return _execute_query_language_text(text)
 
 
 def _run_python_in_active_namespace(compiled, mode):
@@ -7668,7 +7675,7 @@ def process_inline(text):
     # or NameError falls back to the original ChemQL error; other Python errors
     # (e.g. TypeError) are meaningful and should remain visible.
     try:
-        result = execute_query_text(stripped)
+        result = _execute_query_language_text(stripped)
     except _ChemQLUnknownCommand as error:
         try:
             return evaluate_python(stripped)
@@ -9127,6 +9134,79 @@ def _reaction_formula(value):
     return value
 
 
+_PREDICTION_CATIONS = (
+    ("NH4", 1), ("Li", 1), ("Na", 1), ("K", 1), ("Ag", 1),
+    ("Mg", 2), ("Ca", 2), ("Sr", 2), ("Ba", 2), ("Zn", 2), ("Cu", 2),
+    ("Fe", 2), ("Hg", 2), ("Pb", 2), ("Al", 3),
+)
+_PREDICTION_ANIONS = (
+    ("NO3", -1), ("SO4", -2), ("CO3", -2), ("PO4", -3),
+    ("OH", -1), ("Cl", -1), ("Br", -1), ("I", -1),
+)
+
+
+def _ionic_formula(cation, cation_charge, anion, anion_charge):
+    divisor = math.gcd(cation_charge, abs(anion_charge))
+    cation_count = abs(anion_charge) // divisor
+    anion_count = cation_charge // divisor
+
+    def format_ion(formula, count):
+        if count == 1:
+            return formula
+        if len(_formula_counts(formula)) > 1:
+            return f"({formula}){count}"
+        return f"{formula}{count}"
+
+    return format_ion(cation, cation_count) + format_ion(anion, anion_count)
+
+
+def _parse_prediction_salt(formula):
+    for cation, cation_charge in _PREDICTION_CATIONS:
+        for anion, anion_charge in _PREDICTION_ANIONS:
+            if _ionic_formula(
+                cation, cation_charge, anion, anion_charge
+            ).casefold() == formula.casefold():
+                return cation, cation_charge, anion, anion_charge
+    return None
+
+
+def _prediction_salt_solubility(cation, anion):
+    if anion == "NO3" or cation in {"Li", "Na", "K", "NH4"}:
+        return True
+    if anion in {"Cl", "Br", "I"}:
+        return cation not in {"Ag", "Pb", "Hg"}
+    if anion == "SO4":
+        return cation not in {"Ba", "Sr", "Pb", "Ca", "Ag"}
+    if anion in {"CO3", "PO4"}:
+        return False
+    return None
+
+
+def _rule_prediction(rule_reactants, products, reaction_type, name, assumption):
+    try:
+        balanced = balance_stoichiometry(rule_reactants, products, reversible=False)
+    except ValueError as exc:
+        return f"Could not balance predicted products: {exc}"
+    candidate = Reaction(
+        f"rule-{reaction_type}-{name.lower().replace(' ', '-')}",
+        f"{name} (rule-based)",
+        reaction_type,
+        False,
+        balanced.reactants,
+        balanced.products,
+        {"assumption": assumption},
+        assumption + " The equation is a candidate and does not predict rate, yield, or conditions.",
+        "ChemQL rule-based predictor",
+        equation=balanced.equation.split("\t", 1)[0],
+    )
+    return ReturnTable({
+        "name": [candidate.name],
+        "equation": [str(candidate)],
+        "source": [candidate.source],
+        "notes": [candidate.notes],
+    })
+
+
 def parse_reactants(values):
     counts = {}
     index = 0
@@ -9291,7 +9371,132 @@ def predict_reaction(values):
             "notes": [reaction.notes for reaction in matches],
         })
 
-    formulas = {formula.casefold(): formula for formula in reactants}
+    formulas = {}
+    for value in values:
+        if value == "+" or value.isdigit():
+            continue
+        formula = re.sub(r"^\d+(?=[A-Za-z])", "", value)
+        formula = _reaction_formula(formula)
+        formulas[formula.casefold()] = formula
+
+    acids = {
+        "hcl": ("Cl", 1, "hydrochloric acid"),
+        "hbr": ("Br", 1, "hydrobromic acid"),
+        "hno3": ("NO3", 1, "nitric acid"),
+        "h2so4": ("SO4", 2, "sulfuric acid"),
+    }
+    if len(formulas) == 2:
+        for formula in formulas.values():
+            salt = _parse_prediction_salt(formula)
+            if salt is None or salt[2] != "CO3":
+                continue
+            acid = next(
+                (acids[item] for item in formulas if item in acids),
+                None,
+            )
+            if acid is None:
+                continue
+            cation, cation_charge, _, _ = salt
+            anion, anion_charge, acid_name = acid
+            product_salt = _ionic_formula(
+                cation, cation_charge, anion, -anion_charge
+            )
+            return _rule_prediction(
+                list(formulas.values()),
+                [product_salt, "CO2", "H2O"],
+                "gas-evolution",
+                f"Carbonate and {acid_name}",
+                "Assumes acidification of carbonate releases carbon dioxide.",
+            )
+
+    if len(formulas) == 2:
+        for metal, charge in (
+            ("Li", 1), ("K", 1), ("Na", 1), ("Ca", 2), ("Mg", 2),
+            ("Al", 3), ("Zn", 2), ("Fe", 2), ("Sn", 2), ("Pb", 2),
+        ):
+            acid = next(
+                (item for item in formulas if item in {"hcl", "h2so4"}),
+                None,
+            )
+            if acid is None or metal.casefold() not in formulas:
+                continue
+            anion, anion_charge, acid_name = acids[acid]
+            salt = _ionic_formula(metal, charge, anion, -anion_charge)
+            return _rule_prediction(
+                [formulas[metal.casefold()], formulas[acid]],
+                [salt, "H2"],
+                "single-displacement",
+                f"{metal} and {acid_name}",
+                "Assumes a sufficiently active metal reacts with a dilute, non-oxidizing acid.",
+            )
+
+    if len(formulas) == 2:
+        salts = [(_parse_prediction_salt(formula), formula) for formula in formulas.values()]
+        if all(
+            salt is not None and salt[2] != "OH"
+            for salt, _ in salts
+        ):
+            (cation_a, charge_a, anion_a, anion_charge_a), _ = salts[0]
+            (cation_b, charge_b, anion_b, anion_charge_b), _ = salts[1]
+            if cation_a != cation_b and anion_a != anion_b:
+                product_a = _ionic_formula(
+                    cation_a, charge_a, anion_b, anion_charge_b
+                )
+                product_b = _ionic_formula(
+                    cation_b, charge_b, anion_a, anion_charge_a
+                )
+                parsed_a = _parse_prediction_salt(product_a)
+                parsed_b = _parse_prediction_salt(product_b)
+                soluble_a = _prediction_salt_solubility(parsed_a[0], parsed_a[2])
+                soluble_b = _prediction_salt_solubility(parsed_b[0], parsed_b[2])
+                if soluble_a is False or soluble_b is False:
+                    return _rule_prediction(
+                        list(formulas.values()),
+                        [product_a, product_b],
+                        "double-displacement",
+                        "Precipitation reaction",
+                        "Assumes aqueous solutions; an insoluble salt forms a precipitate.",
+                    )
+                if soluble_a is True and soluble_b is True:
+                    return "No net reaction: all possible products remain soluble."
+
+    if len(formulas) == 2:
+        for hydrocarbon in formulas.values():
+            try:
+                composition = _formula_counts(hydrocarbon)
+            except ValueError:
+                continue
+            carbon_count = composition.get("C", 0)
+            if (
+                carbon_count < 2
+                or composition.get("H") != 2 * carbon_count
+                or set(composition) != {"C", "H"}
+            ):
+                continue
+            halogen = next(
+                (
+                    formula for formula in formulas.values()
+                    if formula.casefold() in {"f2", "cl2", "br2", "i2"}
+                ),
+                None,
+            )
+            if halogen is None:
+                continue
+            halogen_element = halogen[:-1]
+            product_counts = dict(composition)
+            product_counts[halogen_element] = 2
+            product = (
+                f"C{product_counts['C']}H{product_counts['H']}"
+                f"{halogen_element}2"
+            )
+            return _rule_prediction(
+                [hydrocarbon, halogen],
+                [product],
+                "addition",
+                "Halogen addition to an alkene",
+                "Assumes the CnH2n hydrocarbon is an alkene and halogen adds across its double bond.",
+            )
+
     rule_specs = [
         ({"h2o2"}, ["H2O2"], ["H2O", "O2"], "decomposition",
          "Hydrogen peroxide decomposition", "Assumes thermal or catalytic decomposition."),
@@ -9336,35 +9541,13 @@ def predict_reaction(values):
         ({"zn", "cuso4"}, ["Zn", "CuSO4"], ["ZnSO4", "Cu"],
          "single-displacement", "Zinc displacement of copper",
          "Assumes aqueous copper sulfate; zinc displaces copper."),
-        ({"c2h4", "br2"}, ["C2H4", "Br2"], ["C2H4Br2"], "addition",
-         "Bromine addition to ethene",
-         "Assumes bromine adds across ethene's double bond."),
     ]
     for required, rule_reactants, products, reaction_type, name, assumption in rule_specs:
         if set(formulas) != required:
             continue
-        try:
-            balanced = balance_stoichiometry(rule_reactants, products, reversible=False)
-        except ValueError as exc:
-            return f"Could not balance predicted products: {exc}"
-        candidate = Reaction(
-            f"rule-{reaction_type}-{name.lower().replace(' ', '-')}",
-            f"{name} (rule-based)",
-            reaction_type,
-            False,
-            balanced.reactants,
-            balanced.products,
-            {"assumption": assumption},
-            assumption + " The equation is a candidate and does not predict rate, yield, or conditions.",
-            "ChemQL rule-based predictor",
-            equation=balanced.equation.split("\t", 1)[0],
+        return _rule_prediction(
+            rule_reactants, products, reaction_type, name, assumption
         )
-        return ReturnTable({
-            "name": [candidate.name],
-            "equation": [str(candidate)],
-            "source": [candidate.source],
-            "notes": [candidate.notes],
-        })
 
     no_reaction_notes = {
         frozenset(("cu", "hcl")):
@@ -10598,7 +10781,7 @@ class ChemQLQuery:
         return ChemQLQuery(f"{self.query} return " + " ".join(attributes))
 
     def execute(self):
-        return execute_query_text(self.query)
+        return _execute_query_language_text(self.query)
 
     def __or__(self, other):
         if not isinstance(other, ChemQLQuery):

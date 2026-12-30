@@ -6,7 +6,7 @@ ChemQL is a small language for querying chemistry data and doing unit-aware, sym
 
 - **Distribution name:** `chemql-python`
 - **Import / CLI name:** `chemql`
-- **Language version:** `1.10.1` (per `chemql.__version__`)
+- **Language version:** `1.10.3` (per `chemql.__version__`)
 - **Editor version:** `codecql 2.0.0`
 - **GUI Editor version:** `CodecQLX 1.1.1`
 - **Author:** Mohammad Rakibul Islam
@@ -384,12 +384,17 @@ of C/H/O fuels in O2; hydrogen plus a diatomic halogen; thermal decomposition
 of H2O2, CaCO3, NaHCO3, or KClO3; and complete neutralization for HCl, HNO3,
 or H2SO4 paired with NaOH or KOH, H3PO4 with NaOH, and H2SO4 with Al(OH)3.
 Other rules cover Na2CO3 with HCl, NH4Cl with NaOH, Zn displacing Cu from
-CuSO4, CaO hydration, and Br2 addition to C2H4. `predict Cu + HCl` and
+CuSO4, CaO hydration, carbonate + acid gas evolution, active metal + dilute
+non-oxidizing acid displacement, alkene + halogen addition, and aqueous
+double-displacement reactions when an insoluble salt forms. Soluble double-
+displacement products are reported as no net reaction. `predict Cu + HCl` and
 `predict Ag + CuSO4` report that no reaction is predicted under ordinary
 conditions. Rule results include assumptions and source. These are candidate
 equations, not claims that a reaction will occur; rules do not calculate
 kinetics, limiting reagents, conditions, selectivity, or yield. Neutralization
-rules assume complete neutralization. Use `react` when you want a stored
+rules assume complete neutralization. Carbonate rules cover lithium, sodium,
+or potassium carbonate with listed mineral acids; salt precipitation rules
+use a limited solubility table and do not model concentrations. Use `react` when you want a stored
 reaction to match configured conditions.
 
 Long result tables switch to a wrapped, field-per-line layout when they would
@@ -864,7 +869,7 @@ chemql gui script.cql           # open a file
 
 ## CQLBook — notebooks
 
-`.cqlbook` files are Jupyter-style notebooks for ChemQL (new in 1.10.1): code and Markdown cells, a persistent kernel,
+`.cqlbook` files are Jupyter-style notebooks for ChemQL (new in 1.10.3): code and Markdown cells, a persistent kernel,
 live output and saved results. The file is plain JSON, so it diffs and merges well and can be edited by hand.
 
 ```bash
@@ -935,7 +940,7 @@ next cell.
 {
   "format": "cqlbook",
   "version": 1,
-  "metadata": {"language": "chemql", "chemql_version": "1.10.1"},
+  "metadata": {"language": "chemql", "chemql_version": "1.10.3"},
   "cells": [
     {"type": "markdown", "source": "# Title"},
     {"type": "code", "source": "search elements symbol = \"Fe\"", "execution_count": 1, "output": "Fe (Iron)", "error": false}
@@ -974,6 +979,10 @@ print(result.output, result.error, result.seconds)
 
 `chemql.cqlbook` needs nothing beyond ChemQL itself; only the interface (`cqlbook_tui`) needs Textual.
 ChemQL keeps its session in module globals, so there is one kernel per process.
+
+`chemql.execute_query_text(line)` evaluates one complete REPL line, including commands such as `let` and `algebra`.
+It can also run embedded Python or shell commands, so only pass it trusted input. Use the script or notebook interfaces
+for multiline definitions. `execute_query` and the web query page remain query-only.
 
 ---
 

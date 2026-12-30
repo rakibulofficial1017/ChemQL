@@ -38,6 +38,17 @@ def test_curried_and_nested_immediate_calls():
     assert chemql.process_inline("fn{x -> x * 2}{ fn{y -> y + 1}{4} }") == 10
 
 
+def test_function_parameter_can_be_called_as_a_lambda(monkeypatch):
+    monkeypatch.delitem(chemql.FUNCTIONS, "apply_to_three", raising=False)
+    chemql.process_lines([
+        "func apply_to_three{x}",
+        "return x{3}",
+        "endfunc",
+    ])
+
+    assert chemql.process_inline("apply_to_three{fn{x -> x**2}}") == 9
+
+
 def test_lambda_written_without_fn_gets_a_hint():
     with pytest.raises(chemql.ChemQLError, match="fn"):
         chemql.process_inline('greet_unknown{name -> "Hello "name}')
