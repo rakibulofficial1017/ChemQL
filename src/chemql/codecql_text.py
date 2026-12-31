@@ -309,6 +309,9 @@ def _token_style(kind, value, profiles=None, filename=None):
         if value in PYTHON_BUILTINS:
             return HIGHLIGHT_STYLES["builtin"]
 
+    if word in CONTROL_KEYWORDS:
+        return HIGHLIGHT_STYLES["keyword"]
+
     # Plain-text and unknown extensions receive lexical styling only.
     return ""
 

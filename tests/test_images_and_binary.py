@@ -8,8 +8,8 @@ from chemql import codecqlx
 def test_terminal_renderer_produces_color_and_monochrome_output():
     image = Image.new("RGB", (4, 2), (255, 0, 0))
 
-
-
+    color_output = codecqlx._render_terminal_image(image, 4, True)
+    monochrome_output = codecqlx._render_terminal_image(image, 4, False)
     assert "\x1b[38;2;" in color_output
     assert "▀" in color_output
     assert len(monochrome_output.splitlines()) == 1

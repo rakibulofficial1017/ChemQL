@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from chemql import codecql
 from chemql import codecqlx
 
 

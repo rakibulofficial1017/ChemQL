@@ -13,7 +13,7 @@ File format (UTF-8 JSON)::
     {
       "format": "cqlbook",
       "version": 1,
-      "metadata": {"language": "chemql", "chemql_version": "1.10.3"},
+      "metadata": {"language": "chemql", "chemql_version": "1.10.4"},
       "cells": [
         {"type": "markdown", "source": "# Title"},
         {"type": "code", "source": "search elements symbol = \\"Fe\\"",
@@ -619,6 +619,9 @@ class Kernel:
                     except Exception as error:          # noqa: BLE001 - shown to the user, like the REPL
                         failed = True
                         print(f"\033[31m{_format_error(chemql, error)}\033[0m")
+                plain_output = strip_ansi(buffer.snapshot())
+                if re.search(r"(?m)^Error:\s*Unknown command\b", plain_output):
+                    failed = True
             except KeyboardInterrupt:                   # an interrupt that landed outside the guarded block
                 failed = True
                 buffer.write("\033[31mInterrupted\033[0m")

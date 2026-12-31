@@ -79,34 +79,17 @@ from .data_analysis.visualization import (
 
 __all__ = [
     "ChemQLError",
-    "ChemQLBuiltinError",
-    "TooFewArguments",
-    "TooManyArguments",
-    "InvalidArgumentType",
-    "InvalidArgumentValue",
-    "FileReadError",
-    "FileWriteError",
     "Element",
     "Molecule",
     "Reaction",
-    "MOLECULES",
-    "REACTIONS",
-    "find_molecule",
-    "find_reaction",
-    "search_reactions",
     "ReturnTable",
     "Unknown",
     "balance_stoichiometry",
     "execute_query",
     "execute_query_text",
-    "ChemQLQuery",
-    "search",
-    "union",
-    "intersection",
-    "__version__"
 ]
 
-__version__ = "1.10.3"
+__version__ = "1.10.4"
 
 # Persistent preprocessor/function state for the current ChemQL session.
 DEFINITIONS = {}
@@ -402,6 +385,37 @@ def _builtin_read_lines(path, encoding="utf-8"):
     return _builtin_read_text(path, encoding).splitlines()
 
 
+def _builtin_print_image(path, width=1, color=True):
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise ChemQLBuiltinError("print_image requires Pillow") from exc
+
+    try:
+        with Image.open(os.fspath(path)) as source:
+            width = max(1, int(width))
+            height = max(1, round(source.height * width / max(1, source.width) * 0.5))
+            image = source.convert("RGB").resize((width, height * 2), Image.Resampling.LANCZOS)
+    except (OSError, TypeError, ValueError) as exc:
+        raise FileReadError(f"Cannot read image file {path!r}: {exc}") from exc
+
+    lines = []
+    for y in range(0, image.height, 2):
+        line = []
+        for x in range(image.width):
+            top = image.getpixel((x, y))
+            bottom = image.getpixel((x, min(y + 1, image.height - 1)))
+            if color:
+                tr, tg, tb = top
+                br, bg, bb = bottom
+                line.append(f"\033[38;2;{tr};{tg};{tb}m\033[48;2;{br};{bg};{bb}m▀\033[0m")
+            else:
+                line.append("▀" if sum(top) + sum(bottom) >= 384 else " ")
+        lines.append("".join(line))
+    print("\n".join(lines))
+    return None
+
+
 def _builtin_read_json(path, encoding="utf-8"):
     try:
         with open(os.fspath(path), "r", encoding=encoding) as stream:
@@ -678,6 +692,7 @@ BUILTIN_FUNCTIONS = {
     "reversed": (lambda values: list(reversed(values)), 1, 1),
     "read_text": (_builtin_read_text, 1, 2),
     "read_lines": (_builtin_read_lines, 1, 2),
+    "print_image": (_builtin_print_image, 1, 3),
     "read_json": (_builtin_read_json, 1, 2),
     "read_csv": (_builtin_read_csv, 1, 4),
     "file_exists": (_builtin_file_exists, 1, 1),
@@ -4856,7 +4871,7 @@ class Reaction:
                 for i in self.conditions:
                     self.equation += f"\t{i}: {self.conditions[i]}\n"
     def __str__(self):
-        return self.equation.replace("1 ", "")
+        return self.equation
     def __repr__(self):
         return self.name
 
@@ -6017,7 +6032,7 @@ python_globals.update({
 SANDBOX_ENABLED = False
 _STDLIB_ROOT = Path(__file__).resolve().parent / "stdlib"
 _SANDBOX_BLOCKED_BUILTIN_FUNCTIONS = {
-    "read_text", "read_json", "read_csv", "read_lines", "write_text", "write_json", "write_csv",
+    "read_text", "read_json", "read_csv", "read_lines", "print_image", "write_text", "write_json", "write_csv",
     "list_files", "file_exists", "run_spreadsheet_gui",
 }
 
@@ -9913,7 +9928,7 @@ def execute(arguments, query_text=None, positions=None):
         if result == [] or result == "No matching item":
             result = find_reaction(value, external=True)
             if result is None:
-                return (f"Could not find reaction `{value}` in Reactions.json, Rhea, or Chempirical" if NO_ANSI else f"Could not find reaction \033[1m{value}\033[22m in Reactions.json, Rhea, or Chempirical")
+                return (f"Could not find reaction `{value}`" if NO_ANSI else f"Could not find reaction \033[1m{value}\033[22m")
 
         if return_attributes:
             if isinstance(result, list):
@@ -10502,6 +10517,8 @@ class ChemqlLexer(Lexer):
                             style = "class:definition"
                         elif word in names["variables"]:
                             style = "class:variable"
+                        elif folded in self.COMMANDS:
+                            style = "class:command"
                         elif folded in self.CONTROL_WORDS:
                             style = "class:control"
                         elif word in {"True", "False", "None"}:

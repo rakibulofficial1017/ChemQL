@@ -56,6 +56,26 @@ def _strip_ansi(text: str) -> str:
     return _ANSI_ESCAPE_RE.sub("", text)
 
 
+def _render_terminal_image(image: Image.Image, width: int = 4, color: bool = True) -> str:
+    width = max(1, int(width))
+    height = max(1, round(image.height * width / max(1, image.width) * 0.5))
+    resized = image.convert("RGB").resize((width, height * 2), Image.Resampling.LANCZOS)
+    lines = []
+    for y in range(0, resized.height, 2):
+        line = []
+        for x in range(resized.width):
+            top = resized.getpixel((x, y))
+            bottom = resized.getpixel((x, min(y + 1, resized.height - 1)))
+            if color:
+                tr, tg, tb = top
+                br, bg, bb = bottom
+                line.append(f"\x1b[38;2;{tr};{tg};{tb}m\x1b[48;2;{br};{bg};{bb}m▀\x1b[0m")
+            else:
+                line.append("▀" if sum(top) + sum(bottom) >= 384 else " ")
+        lines.append("".join(line))
+    return "\n".join(lines)
+
+
 def _execute_console_chemql(chemql, command: str) -> tuple[str, str]:
     stdout, stderr = io.StringIO(), io.StringIO()
     previous_no_ansi = chemql.NO_ANSI

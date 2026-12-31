@@ -1,4 +1,4 @@
-"""Regression tests for the four 1.10.3 features: version bump, the unit
+"""Regression tests for the four 1.10.4 features: version bump, the unit
 system improvements, \\begin{cases} used to solve simultaneous equations,
 and compound \\land/\\lor/\\neg conditions in \\forall/\\exists and in
 piecewise functions."""

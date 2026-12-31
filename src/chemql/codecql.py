@@ -30,6 +30,11 @@ from .codecql_text import (  # noqa: F401  (public helpers, re-exported)
 VERSION = "2.0.0"
 
 
+def multiline_input_needs_more(text):
+    from . import multiline_input_needs_more as helper
+    return helper(text)
+
+
 def __getattr__(name: str):
     """`codecql.Editor` is the classic editor; it is only imported when asked for."""
     if name == "Editor":

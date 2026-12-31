@@ -105,7 +105,7 @@ __all__ = [
     "__version__"
 ]
 
-__version__ = "1.10.3"
+__version__ = "1.10.4"
 
 # Persistent preprocessor/function state for the current ChemQL session.
 DEFINITIONS = {}

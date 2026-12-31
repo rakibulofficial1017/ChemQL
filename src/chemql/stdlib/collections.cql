@@ -1,7 +1,7 @@
 [import collections as _chemql_collections]
 [import itertools as _chemql_itertools]
 public func unique
-    return list(dict.fromkeys(arguments))
+    return list(dict.fromkeys(arguments[0] if len(arguments) == 1 and isinstance(arguments[0], (list, tuple)) else arguments))
 endfunc
 public func flatten
     return [item for group in arguments for item in (group if isinstance(group, (list, tuple)) else [group])]
